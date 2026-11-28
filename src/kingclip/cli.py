@@ -63,16 +63,29 @@ def cmd_roi_preview(args) -> int:
     out_dir = Path(args.out) if args.out else Path("out") / f"{Path(args.video).stem}_roi"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    count = max(1, args.frames)
-    duration = meta.duration_sec or 1.0
-    fps = max(0.01, count / duration)
-
-    saved = 0
     from kingclip.video.sampler import iter_frames
 
-    for frame in iter_frames(meta, fps=fps, max_frames=count):
+    if args.at:
+        # 指定时间点：校准 ROI 时要看的是「播报出现时」的画面
+        stamps = []
+        for chunk in args.at.split(","):
+            chunk = chunk.strip()
+            if chunk:
+                stamps.append(float(chunk))
+        frames = []
+        for stamp in stamps:
+            for frame in iter_frames(meta, fps=1.0, start=stamp, max_frames=1):
+                frames.append(frame)
+                break
+    else:
+        count = max(1, args.frames)
+        duration = meta.duration_sec or 1.0
+        frames = list(iter_frames(meta, fps=max(0.01, count / duration), max_frames=count))
+
+    saved = 0
+    for index, frame in enumerate(frames):
         roi = crop_roi(frame.image, profile.roi)
-        stem = f"frame_{frame.index:02d}_{frame.timestamp:06.2f}s"
+        stem = f"frame_{index:02d}_{frame.timestamp:06.2f}s"
         full = draw_roi_box(frame.image, profile.roi)
         imwrite_unicode(out_dir / f"{stem}_full.jpg", full, 90)
         imwrite_unicode(out_dir / f"{stem}_roi.jpg", upscale_for_preview(roi), 90)
@@ -137,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("roi-preview", help="导出 ROI 裁剪预览图，用于校准配置")
     p.add_argument("video")
     p.add_argument("--frames", type=int, default=6)
+    p.add_argument("--at", help="指定时间点（秒），逗号分隔，如 7.5,12,30")
     p.add_argument("-o", "--out")
     p.add_argument("-c", "--config")
     p.add_argument("--roi-profile")
