@@ -1,0 +1,32 @@
+# ROI 配置（归一化坐标 0~1，与分辨率解耦）
+#
+# ⚠️ 重要：以下坐标是「基于王者荣耀常规 HUD 布局的初始估计」，
+#   尚未用真实录屏校准过。首次拿到样本后必须用
+#     kingclip roi-preview <video> --frames 6
+#   导出 ROI 裁剪图肉眼确认，再据实调整。
+#
+# 王者荣耀击杀播报位置说明：
+#   - 连杀提示（二连击破/三连决胜…）为屏幕中上部的大号艺术字
+#   - 一血、团灭同样在中上部，字号更大、持续时间更短
+#   - 右上角小字「XX 击败 XX」不是本引擎的识别目标
+
+version: 1
+
+profiles:
+  - name: default_16x9
+    description: "16:9 横屏（1080p/720p），中上部播报区"
+    aspect: [16, 9]
+    aspect_tolerance: 0.08
+    roi: {x: 0.28, y: 0.09, w: 0.44, h: 0.18}
+
+  - name: phone_20x9
+    description: "20:9 全面屏机型，HUD 纵向被压缩，播报区略下移"
+    aspect: [20, 9]
+    aspect_tolerance: 0.10
+    roi: {x: 0.26, y: 0.10, w: 0.48, h: 0.17}
+
+  - name: letterboxed_16x9
+    description: "16:9 游戏画面被上下加黑边放进更高画幅时的兜底"
+    aspect: [16, 9]
+    aspect_tolerance: 0.30
+    roi: {x: 0.28, y: 0.14, w: 0.44, h: 0.18}

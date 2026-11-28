@@ -1,0 +1,171 @@
+"""命令行入口。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from kingclip import __version__
+from kingclip.config import load_pipeline_config, load_roi_profiles
+from kingclip.imaging.roi import (
+    crop_roi,
+    draw_roi_box,
+    imwrite_unicode,
+    select_profile,
+    upscale_for_preview,
+)
+from kingclip.pipeline import analyze
+from kingclip.report import console_summary
+from kingclip.video.probe import ProbeError, ensure_ffmpeg, probe
+
+
+def _apply_overrides(cfg, args):
+    updates: dict = {}
+    if getattr(args, "fps", None) is not None:
+        updates["fps"] = args.fps
+    if getattr(args, "max_frames", None) is not None:
+        updates["max_frames"] = args.max_frames
+    if getattr(args, "roi_profile", None):
+        updates["roi_profile"] = args.roi_profile
+    if getattr(args, "roi_file", None):
+        updates["roi_file"] = args.roi_file
+    if getattr(args, "screenshot_mode", None):
+        updates["screenshot_mode"] = args.screenshot_mode
+    if getattr(args, "no_gate", False):
+        updates["gate"] = cfg.gate.model_copy(update={"enabled": False})
+    return cfg.model_copy(update=updates)
+
+
+def cmd_probe(args) -> int:
+    meta = probe(args.video)
+    print(json.dumps(meta.as_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_analyze(args) -> int:
+    cfg = _apply_overrides(load_pipeline_config(args.config), args)
+    result = analyze(args.video, cfg, output_dir=args.out)
+    if args.json:
+        print(json.dumps(result.event_dicts(), ensure_ascii=False, indent=2))
+    else:
+        print(console_summary(result))
+    return 0
+
+
+def cmd_roi_preview(args) -> int:
+    meta = probe(args.video)
+    profiles = load_roi_profiles(load_pipeline_config(args.config))
+    profile = select_profile(profiles, meta.aspect_ratio, args.roi_profile)
+
+    out_dir = Path(args.out) if args.out else Path("out") / f"{Path(args.video).stem}_roi"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    count = max(1, args.frames)
+    duration = meta.duration_sec or 1.0
+    fps = max(0.01, count / duration)
+
+    saved = 0
+    from kingclip.video.sampler import iter_frames
+
+    for frame in iter_frames(meta, fps=fps, max_frames=count):
+        roi = crop_roi(frame.image, profile.roi)
+        stem = f"frame_{frame.index:02d}_{frame.timestamp:06.2f}s"
+        full = draw_roi_box(frame.image, profile.roi)
+        imwrite_unicode(out_dir / f"{stem}_full.jpg", full, 90)
+        imwrite_unicode(out_dir / f"{stem}_roi.jpg", upscale_for_preview(roi), 90)
+        saved += 1
+
+    print(f"ROI 配置: {profile.name}  {profile.roi.model_dump()}")
+    print(f"已导出 {saved} 组预览图到 {out_dir}")
+    print("请打开 *_full.jpg 确认黄框是否框住播报文字；*_roi.jpg 是 OCR 实际看到的图像。")
+    return 0
+
+
+def cmd_bench_ocr(args) -> int:
+    import cv2
+
+    from kingclip.ocr.engine import RapidOcrEngine
+
+    cfg = load_pipeline_config(args.config)
+    image = cv2.imread(args.image)
+    if image is None:
+        print(f"无法读取图片: {args.image}", file=sys.stderr)
+        return 2
+    engine = RapidOcrEngine(cfg.ocr)
+    engine.warmup()
+    first = engine.recognize(image)
+    timings = []
+    for _ in range(max(1, args.repeat)):
+        result = engine.recognize(image)
+        timings.append(result.elapsed_ms)
+    timings.sort()
+    p50 = timings[len(timings) // 2]
+    p95 = timings[min(len(timings) - 1, int(len(timings) * 0.95))]
+    print(f"图像尺寸 : {image.shape[1]}x{image.shape[0]}")
+    print(f"模型加载 : {engine.init_elapsed_ms}ms")
+    print(f"首帧     : {first.elapsed_ms:.1f}ms")
+    print(f"稳态     : mean {sum(timings) / len(timings):.1f}ms  p50 {p50:.1f}ms  p95 {p95:.1f}ms")
+    print(f"识别文本 : {first.texts}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
+    parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("analyze", help="分析录屏，输出事件 JSON")
+    p.add_argument("video")
+    p.add_argument("-o", "--out", help="输出目录，默认 out/<视频名>")
+    p.add_argument("-c", "--config", help="流水线配置文件，默认 configs/default.yaml")
+    p.add_argument("--fps", type=float, help="抽帧率，覆盖配置")
+    p.add_argument("--max-frames", type=int, help="最多处理多少帧（调试用）")
+    p.add_argument("--roi-profile", help="指定 ROI 配置名")
+    p.add_argument("--roi-file", help="指定 ROI 配置文件")
+    p.add_argument("--screenshot-mode", choices=["roi", "frame"])
+    p.add_argument("--no-gate", action="store_true", help="关闭文字门控（全帧 OCR，慢）")
+    p.add_argument("--json", action="store_true", help="只输出事件 JSON")
+    p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("probe", help="只读取视频元数据")
+    p.add_argument("video")
+    p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser("roi-preview", help="导出 ROI 裁剪预览图，用于校准配置")
+    p.add_argument("video")
+    p.add_argument("--frames", type=int, default=6)
+    p.add_argument("-o", "--out")
+    p.add_argument("-c", "--config")
+    p.add_argument("--roi-profile")
+    p.set_defaults(func=cmd_roi_preview)
+
+    p = sub.add_parser("bench-ocr", help="测量单张图的 OCR 耗时")
+    p.add_argument("image")
+    p.add_argument("--repeat", type=int, default=5)
+    p.add_argument("-c", "--config")
+    p.set_defaults(func=cmd_bench_ocr)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    ensure_ffmpeg()
+    started = time.perf_counter()
+    try:
+        code = args.func(args)
+    except ProbeError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except FileNotFoundError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("已中断", file=sys.stderr)
+        return 130
+    if code == 0 and args.command == "analyze":
+        print(f"[耗时 {time.perf_counter() - started:.2f}s]")
+    return code

@@ -1,0 +1,153 @@
+# KingClip
+
+《王者荣耀》录屏高光识别引擎 —— 输入横屏录屏，输出带时间戳的击杀事件。
+
+**当前版本：V0.1（引擎）**
+状态：核心链路已跑通并通过 53 项自动化测试；**尚未在真实录屏上验证准确率**（等待样本）。
+
+---
+
+## 它做什么
+
+```
+MP4 录屏 → FFmpeg 流式抽帧 → 裁剪播报 ROI → OCR 识别 → 关键词匹配 → 去重/级联抑制 → events.json
+```
+
+识别的六类事件：
+
+| event_type | 画面文字 | 说明 |
+| --- | --- | --- |
+| `first_blood` | 一血 | 全局唯一，高价值 |
+| `double_kill` | 二连击破 | |
+| `triple_kill` | 三连决胜 | |
+| `quadra_kill` | 四连超凡 | |
+| `penta_kill` | 五连绝世 | |
+| `team_wipe` | 团灭 | 团队事件，独立计数 |
+
+## 环境要求
+
+| 项 | 要求 | 本机实测 |
+| --- | --- | --- |
+| 系统 | Windows 10/11 / Linux / macOS | Windows 11 |
+| Python | ≥ 3.11 | 3.13.14 |
+| FFmpeg | ≥ 6.0（需含 ffprobe） | 6.1.1 |
+| GPU | **不需要** | 无独显，纯 CPU |
+| 内存 | ≥ 2GB 可用 | 峰值 183MB |
+
+## 安装
+
+```bash
+# 1. 建虚拟环境（路径不要含中文，原因见 docs/TEST_REPORT.md 的缺陷 #6）
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+# source .venv/bin/activate     # Linux/macOS
+
+# 2. 装依赖（建议先配国内镜像）
+pip install -e ".[dev]"
+```
+
+## 快速开始
+
+```bash
+# 0. 确认 FFmpeg 可用
+ffmpeg -version
+
+# 1. 看视频元数据
+python -m kingclip probe data/sample.mp4
+
+# 2. ★ 校准 ROI：导出预览图，肉眼确认黄框是否框住播报文字
+python -m kingclip roi-preview data/sample.mp4 --frames 8
+#    打开 out/sample_roi/*_full.jpg 检查；不对就改 configs/roi/profiles.yaml
+
+# 3. 分析
+python -m kingclip analyze data/sample.mp4
+
+# 4. 只看事件 JSON
+python -m kingclip analyze data/sample.mp4 --json
+```
+
+其他常用参数：
+
+```bash
+--fps 3                 # 提高抽帧率，减少漏检
+--roi-profile phone_20x9  # 指定机型画幅
+--no-gate               # 关闭门控（默认本来就关）
+--max-frames 100        # 只处理前 100 帧，调试用
+--screenshot-mode frame # 保存整帧而非 ROI 图
+```
+
+## 输出
+
+```
+out/<视频名>/
+├─ events.json        # 完整结果（事件 + 配置 + 指标 + 错误）
+├─ metrics.json       # 仅性能指标
+└─ screenshots/       # 每个事件一张图
+```
+
+`events.json` 结构：
+
+```jsonc
+{
+  "schema_version": "1.0",
+  "video":  { "width": 1280, "height": 720, "duration_sec": 40.0, "fps": 30.0, ... },
+  "config": { "fps": 2.0, "roi_profile": "default_16x9", ... },
+  "events": [
+    {
+      "timestamp": 6.0,          // 事件起点（秒）；级联时回退到第一次播报
+      "end_timestamp": 9.0,      // 播报消失时间
+      "event_type": "triple_kill",
+      "label": "三连决胜",
+      "tier": 3,                 // 连杀阶数，用于级联抑制
+      "confidence": 0.982,       // 匹配相似度 × OCR 置信度
+      "raw_text": "三连决胜",
+      "frame_index": 12,
+      "screenshot_path": "out/.../screenshots/xxx.jpg",
+      "needs_review": false,     // 低置信度时置 true，便于人工复核
+      "merged_count": 11,        // 合并了多少帧的同一播报
+      "merged_from": ["double_kill"]  // 被并进来的低阶事件
+    }
+  ],
+  "metrics": { "elapsed_sec": 5.56, "ocr_avg_ms": 30.0, "peak_memory_mb": 162.9, ... },
+  "errors": []
+}
+```
+
+## 设计要点
+
+1. **引擎是纯函数库**：`analyze()` 不碰数据库、不发网络请求，CLI / 未来 Worker / FastAPI 都只是调用方。
+2. **流式抽帧**：FFmpeg → rawvideo 管道 → numpy，内存占用与视频时长无关（10 分钟视频峰值 183MB）。
+3. **ROI 归一化坐标**：配置用 0~1 比例，1080p / 720p / 2K 共用一套，换机型只改 YAML。
+4. **连杀级联抑制**：一次团战会依次播「二连→三连→四连」，只保留最高阶，并把起点回退到第一杀。
+5. **模糊容错**：OCR 错字（"二连击玻"）仍可命中；但 2~3 字短词强制精确匹配，避免误报。
+6. **不假装成功**：单帧 OCR 失败不会中断整段视频，错误逐条写进 `errors[]`。
+
+## 已知限制
+
+- **未在真实录屏上验证**。当前 ROI 坐标是基于 HUD 布局的估计值，必须用真实样本校准。
+- 仅支持横屏、单条播报区域；竖屏 / 多区域 UI 未支持。
+- 不识别「终结」「超神」「助攻」等事件（关键词表可扩展）。
+- 门控（`gate.enabled`）默认关闭：真实游戏画面背景纹理丰富，局部对比度门控无法有效过滤。
+- 暂不含音频分析、剪辑、SaaS（属 V0.2+）。
+
+## 测试
+
+```bash
+python -m pytest -q                 # 全部 53 项
+python -m pytest -m "not slow" -q   # 跳过需要真实 OCR 的集成测试
+ruff check src tests
+```
+
+详见 [docs/TEST_REPORT.md](docs/TEST_REPORT.md)。
+
+## 文档
+
+| 文件 | 内容 |
+| --- | --- |
+| [docs/PRD.md](docs/PRD.md) | 产品需求与版本范围 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、模块接口、数据流 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 路线图与当前进度 |
+| [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | 真实测试结果与缺陷记录 |
+| [docs/LICENSES.md](docs/LICENSES.md) | 依赖许可证清单 |
+| [docs/SECURITY.md](docs/SECURITY.md) | 安全与隐私策略 |
+| [docs/00_审查与实施计划.md](docs/00_审查与实施计划.md) | 首轮环境审查与实施计划 |

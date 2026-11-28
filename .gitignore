@@ -1,0 +1,55 @@
+# ===== 资料与样本（绝不入库）=====
+00_资料包/
+data/
+out/
+samples/
+models/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.flv
+*.ts
+
+# ===== 密钥与本地配置（绝不入库）=====
+.env
+.env.*
+!.env.example
+
+# ===== Python =====
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# ===== 模型权重（体积大，按需下载）=====
+*.onnx
+*.pdmodel
+*.pdiparams
+
+# ===== Node / 前端 =====
+node_modules/
+frontend/dist/
+.vite/
+
+# ===== 编辑器与系统 =====
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ===== 本地临时产物（不参与版本管理）=====
+_scratch/
+*.log
+temp/
+tmp/
+
+# WorkBuddy 本地记忆（不属于产品代码）
+.workbuddy/

@@ -1,0 +1,114 @@
+# 架构设计
+
+## 1. 核心原则
+
+**一个引擎，三种外壳。** 识别能力是纯函数库：不连数据库、不发网络请求、不依赖全局状态。
+CLI 先跑通，未来的 Worker 与 FastAPI 只是它的调用方。这样 V0.1 无需服务器即可验收，V0.4 也不必重写。
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  V0.4 接入层   React + TS + Vite（上传/进度/预览/会员）      │
+├──────────────────────────────────────────────────────────┤
+│  V0.4 业务层   FastAPI（鉴权/任务/额度/支付回调/签名 URL）   │
+├──────────────────────────────────────────────────────────┤
+│      执行层    Worker 进程（轮询任务表 → 调 analyze → 回写）│
+├──────────────────────────────────────────────────────────┤
+│ ★ 引擎层（V0.1 已实现，核心资产）kingclip 包                │
+│   probe → sampler → roi → [gate] → ocr → matcher →       │
+│   dedupe → report                                        │
+├──────────────────────────────────────────────────────────┤
+│  基础设施   FFmpeg 二进制 / PostgreSQL / S3 兼容存储        │
+└──────────────────────────────────────────────────────────┘
+```
+
+## 2. 模块与接口
+
+```
+src/kingclip/
+├─ config.py          PipelineConfig / RoiProfile / KeywordsConfig（Pydantic 校验）
+├─ cli.py             argparse 入口
+├─ pipeline.py        analyze() —— 唯一对外编排入口
+├─ metrics.py         RunMetrics + peak_rss_mb()
+├─ report.py          控制台摘要 / Markdown 片段
+├─ video/
+│  ├─ probe.py        probe(path) -> VideoMeta
+│  └─ sampler.py      iter_frames(meta, fps, ...) -> Iterator[Frame]
+├─ imaging/
+│  └─ roi.py          select_profile / crop_roi / imwrite_unicode
+├─ ocr/
+│  ├─ engine.py       RapidOcrEngine.recognize(image) -> OcrResult
+│  └─ gate.py         has_text(roi, min_ratio) -> (bool, ratio)
+├─ detect/
+│  ├─ keywords.py     KeywordMatcher.match(texts) -> Match | None
+│  └─ dedupe.py       dedupe([Detection], config) -> [Event]
+└─ testing/
+   └─ synth.py        build_video(...) 合成时间轴已知的测试视频
+```
+
+### 关键接口约定
+
+| 接口 | 输入 | 输出 | 副作用 |
+| --- | --- | --- | --- |
+| `probe()` | 文件路径 | `VideoMeta` | 无（只读） |
+| `iter_frames()` | `VideoMeta`, fps | `Iterator[Frame]` | 起一个 ffmpeg 子进程，退出时回收 |
+| `RapidOcrEngine.recognize()` | BGR ndarray | `OcrResult(items, elapsed_ms)` | 无 |
+| `KeywordMatcher.match()` | `list[str]` | `Match`/`None` | 无 |
+| `dedupe()` | `[Detection]` | `[Event]` | 无（纯函数） |
+| `analyze()` | 路径 + 配置 + 输出目录 | `AnalyzeResult` | 写 `events.json` / `metrics.json` / 截图 |
+
+> 除 `analyze()` 外**全部是纯函数或无状态对象**，可独立单测。这也是 53 项测试能在秒级跑完的原因。
+
+## 3. 数据流
+
+```
+F1  probe        读分辨率/时长/fps/旋转 → 选 ROI profile（按画幅）
+F2  sampler      ffmpeg -vf fps=N → rawvideo → numpy（不落盘、不整段载入）
+F3  roi          按归一化坐标裁剪播报区（1080p/720p 同一套配置）
+F4  gate         [可选，默认关] 局部对比度判"有没有字"
+F5  ocr          RapidOCR(limit_side_len=320) → 文本 + 置信度
+F6  matcher      关键词精确/模糊匹配 → (event_type, tier, score)
+F7  dedupe       ① 同类型按时间窗合并 ② 级联抑制 + 起点回溯
+F8  report       events.json / metrics.json / 截图
+```
+
+## 4. 两个关键设计决策
+
+### 4.1 为什么 ROI 要在 OCR 之前裁
+
+实测：RapidOCR 对 110×280 的小图耗时 **657ms**，把 `limit_side_len` 降到 320 后 **50ms**。
+原因是默认会把短边放大到 736。先裁 ROI 再识别，是 13 倍的性能差，不是微优化。
+
+### 4.2 为什么抽帧默认 2 FPS 而不是蓝图写的 1 FPS
+
+播报常驻约 2 秒。1 FPS 只有 2 个采样点，OCR 抖动一次就整条漏掉；2 FPS 有 4~5 个点，
+配合"同类型合并"不会产生重复事件。代价是解码量翻倍，但实测 1080p 仍有 12.4× 实时余量。
+
+## 5. 扩展点（不改变现有代码即可扩展）
+
+| 需求 | 做法 |
+| --- | --- |
+| 支持新机型/画幅 | 在 `configs/roi/profiles.yaml` 加 profile |
+| 识别新事件（终结/超神） | 在 `configs/keywords.yaml` 加 `events` 条目 + `tier` |
+| 调整级联策略 | 改 `configs/default.yaml` 的 `dedupe` 段 |
+| 换 OCR 引擎 | 实现同签名的 `recognize()` 即可替换 `RapidOcrEngine` |
+| 加音频辅助 | 在 `pipeline.analyze` 的帧循环旁挂一个 `audio_detector`，产出 `Detection` 后与 OCR 结果一起进 `dedupe()` |
+| 接 SaaS | Worker 调 `analyze()`，把 `AnalyzeResult.events` 写库，输入输出改走对象存储 |
+
+## 6. 未来 SaaS 架构（V0.4，未实现）
+
+```
+浏览器 ──①申请上传凭证──> FastAPI ──> 签发预签名 URL
+   │                              │
+   └──②直传对象存储（不经后端）────┘
+                                  │
+                         ③建任务（状态=queued）
+                                  │
+   Worker ──④取任务──> analyze() ──⑤写结果──> 对象存储 + DB
+                                  │
+   浏览器 <──⑥轮询状态/短签名下载────┘
+```
+
+要点：
+- 大文件**不经过 API 进程**（避免长连接与内存爆掉）。
+- 队列先用**数据库任务表 + 单 Worker 轮询**，不引入 Redis（许可证风险 + 初期无必要）。
+- 视频 TTL 自动删除；对象存储私有桶 + 短时签名 URL。

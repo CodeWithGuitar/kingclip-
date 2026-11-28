@@ -1,0 +1,35 @@
+# KingClip 流水线默认配置
+# 所有阈值均可在命令行用 --config 覆盖；不要改代码来适配机型，改配置。
+
+fps: 2.0                      # 抽帧率。1 FPS 可能漏掉约 2 秒的播报，故默认 2
+max_frames: 0                 # 0 = 不限；调试用，限制处理帧数
+save_screenshot: true         # 是否保存事件截图
+screenshot_mode: roi          # roi | frame
+
+video:
+  scale_width: 0              # 0 = 保持原始分辨率；>0 则等比缩放到该宽度后再裁 ROI
+  max_duration_sec: 0         # 0 = 不限
+
+ocr:
+  limit_side_len: 320         # 关键性能参数：默认 736 会让小 ROI 被放大，慢 13 倍
+  limit_type: max
+  use_cls: false              # 播报条为水平文字，方向分类可关闭，省 ~10ms
+  intra_op_num_threads: 0     # 0 = 由 onnxruntime 决定
+  min_confidence: 0.45        # 低于此值的识别结果直接丢弃
+
+gate:
+  # ⚠️ 默认关闭。真实游戏的 ROI 背景是「活的游戏画面」，局部对比度很高，
+  #    这个门控几乎会放行全部帧，起不到过滤作用；阈值又必须按真实样本校准，
+  #    盲目开启只会造成漏检。V0.1 以正确性优先：全帧 OCR（约 50ms/帧）。
+  enabled: false
+  min_text_ratio: 0.002       # 仅在 enabled=true 时生效
+  blur_kernel: 5
+
+dedupe:
+  merge_window_sec: 2.5       # 同类型事件在该窗口内合并（播报常驻约 2 秒）
+  cascade_window_sec: 8.0     # 连杀级联抑制窗口
+  suppress_lower_tiers: true  # 8 秒内出现更高阶连杀时，丢弃低阶事件
+
+keywords_file: configs/keywords.yaml
+roi_profile: default_16x9
+roi_file: configs/roi/profiles.yaml
