@@ -159,11 +159,18 @@ def load_pipeline_config(path: str | Path | None = None) -> PipelineConfig:
     return PipelineConfig(**_read_yaml(cfg_path))
 
 
+def load_keywords_config(
+    config: PipelineConfig | None = None, path: str | Path | None = None
+) -> KeywordsConfig:
+    """加载关键词表本身（评估模块需要 tier / 事件类型，不只是匹配器）。"""
+    target = Path(path) if path else resolve_path((config or load_pipeline_config()).keywords_file)
+    return KeywordsConfig(**_read_yaml(target))
+
+
 def load_keywords(config: PipelineConfig | None = None, path: str | Path | None = None):
     from kingclip.detect.keywords import KeywordMatcher
 
-    target = Path(path) if path else resolve_path((config or load_pipeline_config()).keywords_file)
-    return KeywordMatcher(KeywordsConfig(**_read_yaml(target)))
+    return KeywordMatcher(load_keywords_config(config, path))
 
 
 def load_roi_profiles(config: PipelineConfig | None = None) -> list[RoiProfile]:

@@ -125,6 +125,63 @@ def cmd_bench_ocr(args) -> int:
     return 0
 
 
+def cmd_evaluate(args) -> int:
+    from kingclip.config import load_keywords_config
+    from kingclip.evaluate import AnnotationError, evaluate
+
+    cfg = load_pipeline_config(args.config)
+    try:
+        report = evaluate(
+            annotations=args.annotations,
+            predictions_dir=args.pred,
+            keywords=load_keywords_config(cfg),
+            dedupe_config=cfg.dedupe,
+            tolerance=args.tolerance,
+            collapse_gt=not args.no_collapse_gt,
+        )
+    except AnnotationError as exc:
+        print(f"标注错误: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+
+    print()
+    print("── 汇总 ────────────────────────────────────────────")
+    print(f"  标注事件（折叠后） {report.tp + report.fn}")
+    print(f"  命中 / 漏检 / 误报 / 重复  {report.tp} / {report.fn} / {report.fp} / {report.dup}")
+    print(f"  Precision {report.precision:.4f}   Recall {report.recall:.4f}   F1 {report.f1:.4f}")
+    print(f"  漏检率 {report.miss_rate:.4f}   重复率 {report.duplicate_rate:.4f}")
+    print()
+    print("── 分片 ────────────────────────────────────────────")
+    for video in report.videos:
+        flag = "  [无预测结果]" if video.missing_prediction else ""
+        print(f"  {video.video:<28} TP={video.tp} FN={video.fn} FP={video.fp} DUP={video.dup}{flag}")
+        for row in video.rows:
+            mark = "✓" if row.hit else "✗"
+            detail = f"偏移 {row.offset:+.2f}s" if row.hit else "漏检"
+            print(
+                f"      {mark} {row.gt.event_type:<12} 标注 {row.gt.start:6.2f}s  {detail}"
+            )
+        for event in video.false_positives:
+            print(f"      ! 误报 {event.event_type:<12} @{event.timestamp:.2f}s  {event.raw_text}")
+        for event in video.duplicates:
+            print(f"      ~ 重复 {event.event_type:<12} @{event.timestamp:.2f}s")
+
+    out_path = Path(args.save)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    md_path = out_path.with_suffix(".md")
+    md_path.write_text(report.to_markdown(), encoding="utf-8")
+    print()
+    print(f"  报告已写入 {out_path}")
+    print(f"  摘要已写入 {md_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
     parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
@@ -161,6 +218,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeat", type=int, default=5)
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_bench_ocr)
+
+    p = sub.add_parser("evaluate", help="用人工标注评估识别效果，算 P/R/F1")
+    p.add_argument("--annotations", required=True, help="标注 CSV 路径")
+    p.add_argument("--pred", required=True, help="预测结果目录（内含 <视频名>/events.json）")
+    p.add_argument("--tolerance", type=float, default=3.0, help="时间容差（秒），默认 3.0")
+    p.add_argument(
+        "--no-collapse-gt",
+        action="store_true",
+        help="不对标注做级联折叠（标注本身已是每场战斗一条时使用）",
+    )
+    p.add_argument("--save", default="out/eval/report.json", help="报告输出路径")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.add_argument("-c", "--config")
+    p.set_defaults(func=cmd_evaluate)
     return parser
 
 

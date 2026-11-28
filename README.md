@@ -76,6 +76,19 @@ python -m kingclip analyze data/sample.mp4 --json
 --screenshot-mode frame # 保存整帧而非 ROI 图
 ```
 
+## 评估（算准确率）
+
+```bash
+# 用人工标注对比识别结果，输出 P/R/F1/漏检率/重复率
+python -m kingclip evaluate \
+  --annotations data/annotations/labels.csv \
+  --pred out \
+  --tolerance 3.0
+```
+
+标注格式见 [docs/EVALUATION.md](docs/EVALUATION.md)，模板见 `docs/templates/annotations.example.csv`。
+输出 `out/eval/report.json` 与控制台明细，同时生成可直接贴进测试报告的 Markdown 表。
+
 ## 输出
 
 ```
@@ -148,6 +161,7 @@ ruff check src tests
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、模块接口、数据流 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 路线图与当前进度 |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | 真实测试结果与缺陷记录 |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | 评估口径：标注格式、匹配规则、指标定义 |
 | [docs/LICENSES.md](docs/LICENSES.md) | 依赖许可证清单 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 安全与隐私策略 |
 | [docs/00_审查与实施计划.md](docs/00_审查与实施计划.md) | 首轮环境审查与实施计划 |

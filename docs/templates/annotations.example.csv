@@ -1,0 +1,5 @@
+﻿video,start,end,event_type
+sample_01.mp4,12.0,13.6,double_kill
+sample_01.mp4,20.5,22.0,triple_kill
+sample_02.mp4,7.75,9.25,double_kill
+sample_02.mp4,15.0,16.5,team_wipe
