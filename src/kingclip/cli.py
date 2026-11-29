@@ -308,6 +308,43 @@ def cmd_clip(args) -> int:
     return 0 if not verify(result) else 1
 
 
+def cmd_web(args) -> int:
+    """一条命令起服务并自动打开浏览器 —— 这是交付给普通用户的入口。"""
+    import threading
+    import webbrowser
+
+    try:
+        import uvicorn
+        from web.app import create_app
+    except ImportError as exc:
+        print(
+            f"缺少 Web 依赖：{exc}\n请先安装：pip install -e \".[web]\"", file=sys.stderr
+        )
+        return 2
+
+    host = "127.0.0.1"
+    url = f"http://{host}:{args.port}"
+    app = create_app(Path(args.data_dir) if args.data_dir else None)
+
+    if not args.no_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+
+    print()
+    print("  KingClip 已启动")
+    print(f"  地址：{url}")
+    print(f"  数据：{args.data_dir or (Path(__file__).resolve().parents[2] / 'web_runs')}")
+    print("  停止：Ctrl+C")
+    print()
+    try:
+        uvicorn.run(app, host=host, port=args.port, log_level="warning")
+    except OSError as exc:
+        print(f"端口 {args.port} 启动失败：{exc}\n换个端口试试：--port 8010", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("已停止")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
     parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
@@ -382,6 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_clip)
+
+    p = sub.add_parser("web", help="启动图形界面（上传/剪辑/预览/导出）")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--data-dir", help="运行数据目录，默认 ./web_runs")
+    p.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    p.set_defaults(func=cmd_web)
 
     return parser
 
