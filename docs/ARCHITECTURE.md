@@ -58,6 +58,8 @@ src/kingclip/
 ├─ style.py           参考视频风格分析：切点 / 镜头时长 / BPM / 节拍
 ├─ restyle.py         按参考节奏重组素材（节奏形状迁移、跳切、卡点、参考原声）
 ├─ select.py          素材优先选段：候选质量评分 + 预算内择优
+├─ motion.py          运动强度曲线 + 锚点扩窗（播报定位置、动作量定宽度）
+├─ scoreboard.py      观战/回放比分锚点：扫描 N vs M → KillMark → Event
 ├─ audio.py           音轨提取与混音（CLI 与 Web 共用）
 └─ testing/
    └─ synth.py        build_video(...) 合成时间轴已知的测试视频
@@ -77,8 +79,12 @@ src/kingclip/
 | `plan_clips()` | `[Event]` + ClipConfig + 时长 | `[ClipPlan]` | 无（纯函数） |
 | `render()` | 视频 + 事件 + 配置 | `ClipResult` | 写片段、成片、报告 |
 | `analyze()` | 路径 + 配置 + 输出目录 | `AnalyzeResult` | 写 `events.json` / `metrics.json` / 截图 |
+| `diff_scores()` | `[(t, 比分或 None)]` | `[KillMark]` | 无（纯函数，比分状态机） |
+| `scan_scoreboard()` | `VideoMeta` + fps/rect | `ScoreScan` | 起 ffmpeg 子进程读帧，结果可缓存 JSON |
+| `merge_anchors()` | `[Event]` + `[KillMark]` | `[Event]` | 无（纯函数，≤2s 去重保留播报） |
 
-> 除 `analyze()` 外**全部是纯函数或无状态对象**，可独立单测。这也是 53 项测试能在秒级跑完的原因。
+> 除 `analyze()` / `scan_scoreboard()` 外**全部是纯函数或无状态对象**，可独立单测。
+> 344 项测试里纯逻辑部分秒级跑完，含真实 OCR / FFmpeg 的集成测试约 1 分钟。
 
 ## 3. 数据流
 

@@ -95,6 +95,9 @@ class OcrConfig(BaseModel):
     limit_side_len: int = Field(default=320, ge=32)
     limit_type: str = "max"
     use_cls: bool = False
+    # 关闭检测层，整块当成一行文字识别。比分这种"已知是一行"的小 ROI
+    # 用它可以省掉检测开销（实测 67ms → 20ms 量级）。
+    use_det: bool = True
     intra_op_num_threads: int = Field(default=0, ge=0)
     min_confidence: float = Field(default=0.45, ge=0.0, le=1.0)
 

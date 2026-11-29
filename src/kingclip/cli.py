@@ -373,6 +373,110 @@ def cmd_web(args) -> int:
     return 0
 
 
+def cmd_score(args) -> int:
+    """扫描观战/回放录屏的顶部比分，导出击杀时刻。
+
+    这一步和 `analyze` 是两套独立锚点：analyze 找播报文字，score 找比分数字。
+    观战视角不显示播报，只能靠比分。
+    """
+    from kingclip.scoreboard import ScoreboardError, ScoreRect, scan_scoreboard
+
+    meta = probe(args.video)
+    rect = None
+    if args.rect:
+        parts = args.rect.split(",")
+        if len(parts) != 4:
+            print("--rect 需要 4 个逗号分隔的数字，如 0.648,0.112,0.084,0.058",
+                  file=sys.stderr)
+            return 2
+        try:
+            rect = ScoreRect(*(float(v) for v in parts))
+        except ValueError:
+            print("--rect 里有非数字，请检查", file=sys.stderr)
+            return 2
+
+    try:
+        scan = scan_scoreboard(
+            meta,
+            fps=args.fps,
+            rect=rect,
+            max_frames=args.max_frames,
+            min_read_ratio=args.min_read_ratio,
+        )
+    except ScoreboardError as exc:
+        print(f"比分扫描失败: {exc}", file=sys.stderr)
+        return 2
+
+    if not args.json:
+        first = scan.marks[0].score
+        last = scan.marks[-1].score
+        print()
+        print("── 比分锚点 ────────────────────────────────────────")
+        print(f"  视频      {meta.duration_sec:.1f}s  {meta.width}×{meta.height}")
+        r = scan.rect
+        print(f"  比分区域  x {r.x:.3f}  y {r.y:.3f}  w {r.w:.3f}  h {r.h:.3f}")
+        print(f"  扫描      {scan.frames} 帧 @{args.fps:g}fps，读到 {scan.reads} 帧"
+              f"（{scan.read_ratio:.1%}）")
+        print(f"  击杀      {len(scan.marks)} 次，首 {first[0]}vs{first[1]}"
+              f" → 末 {last[0]}vs{last[1]}")
+        shown = ", ".join(f"{m.timestamp:.2f}s" for m in scan.marks[:12])
+        print(f"  时刻      {shown}{' …' if len(scan.marks) > 12 else ''}")
+        print("  提示      比分只知道「有人头」，不知道连杀档次；POV 素材优先用播报。")
+
+    if args.save:
+        path = Path(args.save)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(scan.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if not args.json:
+            print(f"  已保存    {path}")
+
+    if args.json:
+        print(json.dumps(scan.as_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _score_marks(args, meta, video: str, quiet: bool = False):
+    """取比分击杀：优先读缓存 JSON，否则扫描并把结果缓存下来。
+
+    长素材全片扫描要几分钟，缓存一次后续 restyle 直接复用。
+    返回 None 表示扫描失败（调用方决定降级还是报错）。
+    """
+    from kingclip.scoreboard import ScoreboardError, load_marks, scan_scoreboard
+
+    cache = (
+        Path(args.score_file)
+        if args.score_file
+        else Path("out/score") / f"{Path(video).stem}.score.json"
+    )
+    if cache.exists():
+        try:
+            marks = load_marks(cache)
+            if not quiet:
+                print(f"  比分锚点  复用 {cache}（{len(marks)} 次击杀）")
+            return marks
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"  比分缓存读不了，改为重新扫描：{exc}", file=sys.stderr)
+
+    try:
+        scan = scan_scoreboard(
+            meta, fps=args.score_fps, max_frames=args.score_max_frames
+        )
+    except ScoreboardError as exc:
+        print(f"  比分扫描失败：{exc}", file=sys.stderr)
+        return None
+
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps(scan.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    if not quiet:
+        print(f"  比分锚点  {scan.frames} 帧 / 读取率 {scan.read_ratio:.1%} / "
+              f"{len(scan.marks)} 次击杀（已缓存 {cache}）")
+    return scan.marks  # type: ignore[return-value]
+
+
 def cmd_style(args) -> int:
     from kingclip.style import StyleError, analyze_style, summarize
 
@@ -413,6 +517,7 @@ def cmd_restyle(args) -> int:
         snap_durations,
         verify,
     )
+    from kingclip.scoreboard import marks_to_events, merge_anchors, should_use_score_anchor
     from kingclip.select import (
         build_candidates,
         dropped_seconds,
@@ -436,18 +541,52 @@ def cmd_restyle(args) -> int:
     cfg = load_pipeline_config(args.config)
     candidates = []
     fallback_spans = []
+    anchor_notes: list[str] = []
     for video in args.videos:
-        result = analyze(video, cfg, output_dir=f"out/{Path(video).stem}")
+        if args.anchors == "score":
+            # 纯观战素材没有播报，跑全片 OCR 只会得到 0 事件还白等几分钟；
+            # 这里只取元数据，锚点全部来自比分。
+            meta = probe(video)
+            events = []
+            note = "播报（未扫描，纯观战）"
+        else:
+            result = analyze(video, cfg, output_dir=f"out/{Path(video).stem}")
+            meta = result.meta
+            events = result.events
+            note = f"播报（{len(events)} 个事件）"
+
+        # 默认 broadcast/auto 都不扫描比分：auto 只在「长视频却几乎没有播报」
+        # 时才启用，避免给正常素材平白加一次全片 OCR。
+        need_score = args.anchors in ("score", "both") or (
+            args.anchors == "auto" and should_use_score_anchor(meta, events)
+        )
+        if need_score:
+            marks = _score_marks(args, meta, video)
+            if marks is None:
+                if args.anchors in ("score", "both"):
+                    print("强制比分锚点失败，不静默降级；可改用 --anchors broadcast",
+                          file=sys.stderr)
+                    return 2
+                print("  比分不可用，保留播报锚点", file=sys.stderr)
+            elif args.anchors == "score":
+                events = marks_to_events(marks)
+                note = f"比分（{len(marks)} 次击杀）"
+            else:
+                merged = merge_anchors(events, marks)
+                note = f"播报 {len(events)} + 比分 {len(marks)} → {len(merged)} 个锚点"
+                events = merged
+        anchor_notes.append(f"{Path(video).name}: {note}")
+
         if args.select == "motion":
             found = build_candidates(
-                result.meta, result.events, pre_max=args.pre, post_max=args.post
+                meta, events, pre_max=args.pre, post_max=args.post
             )
             if not found:
                 print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
             candidates.extend(found)
         else:
             spans = build_spans(
-                Path(video), result.meta.duration_sec, result.events,
+                Path(video), meta.duration_sec, events,
                 pre=args.pre, post=args.post,
             )
             if not spans:
@@ -536,6 +675,8 @@ def cmd_restyle(args) -> int:
 
     print()
     print("── 重组结果 ────────────────────────────────────────")
+    for line in anchor_notes:
+        print(f"  锚点      {line}")
     if budget is not None:
         print(f"  时长预算  {budget.target:.1f}s（{budget.label}）")
     if args.select == "motion" and chosen:
@@ -640,6 +781,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_clip)
 
+    p = sub.add_parser(
+        "score", help="扫描观战/回放录屏的顶部比分，导出击杀时刻（播报之外的第二套锚点）"
+    )
+    p.add_argument("video")
+    p.add_argument("--fps", type=float, default=2.0, help="比分扫描帧率（默认 2.0）")
+    p.add_argument("--max-frames", type=int, default=0, help="最多扫几帧，0=全片")
+    p.add_argument("--rect", help="手动指定比分区域 x,y,w,h（归一化，逗号分隔）")
+    p.add_argument("--min-read-ratio", type=float, default=0.5,
+                   help="读取率低于此值判定失败（默认 0.5）")
+    p.add_argument("--save", help="把扫描结果存成 JSON，供 restyle --score-file 复用")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.set_defaults(func=cmd_score)
+
     p = sub.add_parser("style", help="分析参考视频的剪辑节奏（切点/镜头时长/BPM）")
     p.add_argument("video")
     p.add_argument("-o", "--out", help="样式文件输出路径")
@@ -666,6 +820,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bgm-volume", type=float, default=0.60, help="BGM 音量 0~2")
     p.add_argument("--game-volume", type=float, default=0.35, help="游戏原声音量 0~2")
     p.add_argument("--no-snap", action="store_true", help="不把切点吸附到节拍")
+    p.add_argument("--anchors", choices=["auto", "broadcast", "score", "both"],
+                   default="auto",
+                   help="高光锚点来源：auto=播报够用就用播报、长片缺播报才补比分（默认）；"
+                        "broadcast=只用播报；score=只认比分；both=两者合并去重")
+    p.add_argument("--score-file", help="比分击杀 JSON（kingclip score --save 产出），跳过全片扫描")
+    p.add_argument("--score-fps", type=float, default=2.0, help="比分扫描帧率（默认 2.0）")
+    p.add_argument("--score-max-frames", type=int, default=0,
+                   help="比分扫描最多几帧，0=全片（大素材调试用）")
     p.add_argument("--json", action="store_true", help="额外输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_restyle)

@@ -55,6 +55,7 @@ class RapidOcrEngine:
             "Det.limit_side_len": self.config.limit_side_len,
             "Det.limit_type": self.config.limit_type,
             "Global.use_cls": self.config.use_cls,
+            "Global.use_det": self.config.use_det,
         }
         if self.config.intra_op_num_threads > 0:
             params["EngineConfig.onnxruntime.intra_op_num_threads"] = (
