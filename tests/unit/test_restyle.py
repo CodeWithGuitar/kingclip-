@@ -13,6 +13,7 @@ from kingclip.restyle import (
     build_spans,
     reference_durations,
     slice_by_durations,
+    snap_durations,
 )
 from kingclip.style import StyleProfile
 
@@ -165,3 +166,59 @@ def test_reference_durations_short_profile_kept_intact():
 
 def test_restyle_error_is_runtime_error():
     assert issubclass(RestyleError, RuntimeError)
+
+
+# ---------- 卡点吸附 ----------
+
+
+BEATS = [round(i * 0.5, 3) for i in range(40)]  # 120 BPM
+
+
+def test_snap_moves_boundaries_onto_beats():
+    durations, hits = snap_durations([1.45, 1.55], BEATS)
+    assert sum(durations) == pytest.approx(3.0, abs=1e-6)
+    assert hits > 0
+    assert durations[0] == pytest.approx(1.5, abs=1e-6)  # 1.45 -> 1.5（最近节拍）
+
+
+def test_snap_aligns_each_boundary_to_beat_grid():
+    durations, hits = snap_durations([1.45, 1.05, 1.5], BEATS)
+    boundaries = []
+    acc = 0.0
+    for d in durations:
+        acc += d
+        boundaries.append(round(acc, 3))
+    for b in boundaries:
+        assert abs(b * 2 - round(b * 2)) < 1e-6, f"切点 {b} 不在 0.5s 网格上"
+    assert hits == 1.0
+
+
+def test_snap_leaves_far_boundaries_untouched():
+    durations, hits = snap_durations([0.23], BEATS)  # 距离最近节拍 230ms
+    assert durations == [0.23]
+    assert hits == 0.0
+
+
+def test_snap_respects_min_shot():
+    # 吸附后会让镜头短于 min_shot，应放弃这一刀
+    durations, _hits = snap_durations([0.55, 0.5], BEATS, min_shot=0.6)
+    assert durations[0] == 0.55
+
+
+def test_snap_without_beats_is_noop():
+    assert snap_durations([1.0, 2.0], []) == ([1.0, 2.0], 0.0)
+    assert snap_durations([], BEATS) == ([], 0.0)
+
+
+def test_snap_keeps_total_close_to_original():
+    original = [1.45, 1.05, 1.5, 0.95]
+    snapped, _ = snap_durations(original, BEATS)
+    assert abs(sum(snapped) - sum(original)) <= 0.12 * len(original) + 1e-6
+
+
+# ---------- 卡点吸附 ----------
+
+
+BEATS = [round(i * 0.5, 3) for i in range(40)]  # 120 BPM
+
+

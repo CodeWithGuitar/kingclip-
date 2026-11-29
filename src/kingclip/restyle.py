@@ -13,6 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
+
+from kingclip.audio import mix_bgm
 from kingclip.clip import (
     ClipPlan,
     ClipResult,
@@ -102,11 +105,13 @@ def build_spans(
     return spans
 
 
-def _expand_spans(spans: list[SourceSpan], needed: int, min_chunk: float = 1.0) -> list[SourceSpan]:
+def _expand_spans(
+    spans: list[SourceSpan], needed: int, min_chunk: float = 1.0
+) -> list[SourceSpan]:
     """素材段少于镜头数时，把最长的段对半拆开。
 
-    不拆的话，切片只能从同一段里连续取，接出来是一整段连续画面——
-    观众看不到任何"切"，节奏感就没了。这是闭环验证发现的真实问题。
+    拆分的下限是 min_chunk —— 调用方应传入「最长镜头时长」。
+    拆得比镜头还短的话，任何一段都装不下那个镜头，就只能截断，成片会变得很碎。
     """
     work = list(spans)
     guard = 0
@@ -114,7 +119,7 @@ def _expand_spans(spans: list[SourceSpan], needed: int, min_chunk: float = 1.0) 
         guard += 1
         idx = max(range(len(work)), key=lambda i: work[i].duration)
         chunk = work[idx]
-        if chunk.duration < min_chunk * 2:
+        if chunk.duration < max(min_chunk, 0.8) * 2:
             break
         mid = round(chunk.start + chunk.duration / 2, 3)
         work[idx:idx + 1] = [
@@ -165,7 +170,8 @@ def slice_by_durations(
         return []
 
     targets = durations[:max_slices] if max_slices else durations
-    work = _expand_spans(spans, len(targets)) if jump else list(spans)
+    longest = max(targets) if targets else 1.0
+    work = _expand_spans(spans, len(targets), min_chunk=longest) if jump else list(spans)
     if jump:
         work = _stagger(work)
 
@@ -183,7 +189,7 @@ def slice_by_durations(
                 break
 
         if chosen is None:
-            # 没有足够长的段落：取剩余最多的一段，能切多少切多少，然后收尾
+            # 素材不够：取剩余最多的一段，能切多少切多少，然后继续下一个镜头
             best = max(range(len(work)), key=lambda i: work[i].duration - used[i])
             available = work[best].duration - used[best]
             if available < 0.3:
@@ -192,7 +198,9 @@ def slice_by_durations(
             slices.append(
                 Slice(span.video, round(span.start + used[best], 3), round(available, 3))
             )
-            break
+            used[best] += available
+            cursor = best + 1
+            continue
 
         span = work[chosen]
         slices.append(Slice(span.video, round(span.start + used[chosen], 3), target))
@@ -200,6 +208,45 @@ def slice_by_durations(
         cursor = chosen + 1
 
     return slices
+
+
+def snap_durations(
+    durations: list[float],
+    beats: list[float],
+    *,
+    tolerance: float = 0.12,
+    min_shot: float = 0.40,
+) -> tuple[list[float], float]:
+    """把镜头边界吸附到最近的节拍点。返回 (吸附后时长, 对齐率)。
+
+    为什么需要：参考视频 86% 的切点落在鼓点上，而我们只是"照抄时长"。
+    抄出来的总长一致，但每一刀不见得踩在拍上——观众感觉"不燃"就是这个原因。
+
+    tolerance 默认 120ms：超过这个距离还硬吸，会让镜头长短明显变形（看起来像卡了一下）。
+    """
+    if not durations or not beats:
+        return list(durations), 0.0
+
+    beat_arr = np.asarray(beats, dtype=np.float64)
+    boundaries = np.cumsum(durations)
+
+    snapped: list[float] = []
+    prev = 0.0
+    hits = 0
+    for boundary in boundaries:
+        idx = int(np.argmin(np.abs(beat_arr - boundary)))
+        nearest = float(beat_arr[idx])
+        target = nearest if abs(nearest - boundary) <= tolerance else float(boundary)
+        if abs(nearest - boundary) <= tolerance:
+            hits += 1
+        length = target - prev
+        if length < min_shot:  # 吸附后太短会像卡帧，放弃这一刀
+            length = float(boundary) - prev
+            target = float(boundary)
+        snapped.append(round(length, 3))
+        prev = target
+
+    return snapped, round(hits / len(boundaries), 3)
 
 
 def reference_durations(profile: StyleProfile, *, skip_tail: bool = True) -> list[float]:
@@ -220,8 +267,15 @@ def render_restyle(
     out_dir: str | Path,
     *,
     concat: bool = True,
+    bgm: Path | None = None,
+    game_volume: float = 0.35,
+    bgm_volume: float = 0.60,
 ) -> RestyleResult:
-    """按切片列表渲染并拼接。"""
+    """按切片列表渲染并拼接；给了 bgm 就把它铺上去。
+
+    参考视频的音乐往往就是成片的灵魂，所以默认会混入（由 CLI 决定传不传）。
+    游戏原声压到 0.35：保留技能打击感，又不盖住音乐。
+    """
     if not slices:
         raise RestyleError("没有可用的切片：素材总时长可能短于参考视频的单个镜头")
 
@@ -254,6 +308,18 @@ def render_restyle(
         result.output_path = concat_segments(
             [s.path for s in result.segments], out_root / "restyled.mp4"
         )
+        if bgm is not None:
+            if not bgm.exists():
+                raise RestyleError(f"BGM 文件不存在: {bgm}")
+            has_game_audio = probe(result.output_path).has_audio
+            result.output_path = mix_bgm(
+                result.output_path,
+                bgm,
+                out_root / "restyled_bgm.mp4",
+                game_volume=game_volume,
+                bgm_volume=bgm_volume,
+                has_game_audio=has_game_audio,
+            )
         result.total_duration = probe(result.output_path).duration_sec
     else:
         result.total_duration = round(sum(s.duration for s in result.segments), 3)

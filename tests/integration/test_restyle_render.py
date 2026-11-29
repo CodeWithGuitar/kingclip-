@@ -15,10 +15,12 @@ import pytest
 from kingclip.config import ClipConfig, load_pipeline_config
 from kingclip.pipeline import analyze
 from kingclip.restyle import (
+    RestyleError,
     build_spans,
     reference_durations,
     render_restyle,
     slice_by_durations,
+    snap_durations,
     verify,
 )
 from kingclip.style import analyze_style, estimate_bpm_from_audio
@@ -183,3 +185,44 @@ def test_restyle_stops_when_material_runs_out(reference, synth_video, tmp_path):
     total = sum(s.duration for s in slices)
     span_total = sum(s.duration for s in spans)
     assert total <= span_total + 0.01
+
+
+def test_restyle_with_bgm_from_reference(reference, synth_video, tmp_path):
+    """成片必须真的带上参考音轨，否则用户要的「BGM 取自参考视频」就没实现。"""
+    profile = analyze_style(reference, sample_fps=10.0)
+    durations, alignment = snap_durations(
+        reference_durations(profile, skip_tail=False), profile.beat_times
+    )
+    assert alignment > 0.5, f"参考切点本就踩在拍上，吸附率不应这么低：{alignment}"
+
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an")
+    spans = build_spans(video, analyzed.meta.duration_sec, analyzed.events, pre=3.0, post=2.0)
+    slices = slice_by_durations(spans, durations)
+
+    from kingclip.audio import extract_audio
+
+    bgm = extract_audio(reference, tmp_path / "bgm.m4a")
+    clip_cfg = ClipConfig(**DEMO_CUT, subtitle=cfg.clip.subtitle.model_copy(update={"enabled": False}))
+    rendered = render_restyle(slices, clip_cfg, tmp_path / "out", bgm=bgm)
+
+    assert rendered.output_path is not None
+    meta = probe(rendered.output_path)
+    assert meta.has_audio is True
+    assert meta.duration_sec == pytest.approx(sum(durations), abs=1.2)
+
+
+def test_restyle_rejects_missing_bgm(reference, synth_video, tmp_path):
+    profile = analyze_style(reference, sample_fps=10.0)
+    durations = reference_durations(profile, skip_tail=False)
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an2")
+    spans = build_spans(video, analyzed.meta.duration_sec, analyzed.events, pre=3.0, post=2.0)
+    slices = slice_by_durations(spans, durations)
+    with pytest.raises(RestyleError, match="BGM 文件不存在"):
+        render_restyle(
+            slices, ClipConfig(**DEMO_CUT), tmp_path / "o2",
+            bgm=tmp_path / "nope.m4a",
+        )

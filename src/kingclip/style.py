@@ -64,6 +64,7 @@ class StyleProfile:
             "cut_points": [round(t, 3) for t in self.cut_points],
             "shot_durations": [round(d, 3) for d in self.shot_durations],
             "bpm": round(self.bpm, 1),
+            "beat_times": [round(t, 3) for t in self.beat_times],
             "beat_count": len(self.beat_times),
             "beat_aligned_ratio": round(self.beat_aligned_ratio, 3),
             "shot_count": self.shot_count,
@@ -88,6 +89,7 @@ class StyleProfile:
             cut_points=[float(x) for x in raw.get("cut_points", [])],
             shot_durations=[float(x) for x in raw.get("shot_durations", [])],
             bpm=float(raw.get("bpm", 0.0)),
+            beat_times=[float(x) for x in raw.get("beat_times", [])],
             beat_aligned_ratio=float(raw.get("beat_aligned_ratio", 0.0)),
         )
 

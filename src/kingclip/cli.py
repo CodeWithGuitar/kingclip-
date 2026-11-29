@@ -417,6 +417,12 @@ def cmd_restyle(args) -> int:
         print("参考样式里没有镜头信息，请先跑 kingclip style", file=sys.stderr)
         return 2
 
+    alignment = 0.0
+    if not args.no_snap and profile.beat_times:
+        from kingclip.restyle import snap_durations
+
+        durations, alignment = snap_durations(durations, profile.beat_times)
+
     cfg = load_pipeline_config(args.config)
     all_spans = []
     for video in args.videos:
@@ -434,8 +440,28 @@ def cmd_restyle(args) -> int:
         return 2
 
     slices = slice_by_durations(all_spans, durations, max_slices=args.max_slices)
+
+    bgm_path = None
+    out_root = args.out or "out/restyled"
+    if args.bgm == "reference":
+        from kingclip.audio import BgmError, extract_audio
+
+        ref = Path(profile.source)
+        if not ref.exists():
+            print(f"参考视频已不在原路径（{profile.source}），跳过 BGM", file=sys.stderr)
+        else:
+            try:
+                bgm_path = extract_audio(ref, Path(out_root) / "bgm.m4a")
+            except BgmError as exc:
+                print(f"提取参考音轨失败，跳过 BGM：{exc}", file=sys.stderr)
+
     try:
-        result = render_restyle(slices, cfg.clip, args.out or "out/restyled")
+        result = render_restyle(
+            slices, cfg.clip, out_root,
+            bgm=bgm_path,
+            game_volume=args.game_volume,
+            bgm_volume=args.bgm_volume,
+        )
     except RestyleError as exc:
         print(f"重组失败: {exc}", file=sys.stderr)
         return 2
@@ -445,6 +471,9 @@ def cmd_restyle(args) -> int:
     print(f"  参考镜头 {len(durations)} 个 → 实际切出 {len(slices)} 段")
     print(f"  成片      {result.output_path}")
     print(f"  时长      {result.total_duration:.2f}s（参考 {sum(durations):.2f}s）")
+    if alignment:
+        print(f"  卡点      切点吸附到节拍 命中 {alignment:.0%}")
+    print(f"  背景音乐  {'参考视频原声' if bgm_path else '无（仅游戏原声）'}")
     problems = verify(result, sum(durations))
     if problems:
         print("  ⚠ " + "；".join(problems))
@@ -546,6 +575,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--post", type=float, default=3.0, help="高光后保留秒数")
     p.add_argument("--max-slices", type=int, default=0, help="最多切几段")
     p.add_argument("--keep-tail", action="store_true", help="保留参考视频最后一个镜头")
+    p.add_argument("--bgm", choices=["reference", "none"], default="reference",
+                   help="背景音乐来源，默认取参考视频的音轨")
+    p.add_argument("--bgm-volume", type=float, default=0.60, help="BGM 音量 0~2")
+    p.add_argument("--game-volume", type=float, default=0.35, help="游戏原声音量 0~2")
+    p.add_argument("--no-snap", action="store_true", help="不把切点吸附到节拍")
     p.add_argument("--json", action="store_true", help="额外输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_restyle)

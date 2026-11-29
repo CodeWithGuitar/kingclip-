@@ -61,6 +61,14 @@ def test_roundtrip_json(tmp_path):
     assert loaded.duration == p.duration
 
 
+def test_beat_times_survive_roundtrip(tmp_path):
+    """回归：曾只存 beat_count 而不存节拍点，导致卡点功能永远拿不到网格。"""
+    p = make()
+    loaded = StyleProfile.from_json(p.to_json(tmp_path / "rt.json"))
+    assert len(loaded.beat_times) == len(p.beat_times) == 21
+    assert loaded.beat_times[1] == pytest.approx(0.5)
+
+
 def test_json_is_human_readable(tmp_path):
     path = make().to_json(tmp_path / "s.json")
     raw = json.loads(path.read_text(encoding="utf-8"))
