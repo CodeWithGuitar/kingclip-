@@ -402,6 +402,7 @@ def cmd_score(args) -> int:
             rect=rect,
             max_frames=args.max_frames,
             min_read_ratio=args.min_read_ratio,
+            use_det=args.use_det,
         )
     except ScoreboardError as exc:
         print(f"比分扫描失败: {exc}", file=sys.stderr)
@@ -475,6 +476,41 @@ def _score_marks(args, meta, video: str, quiet: bool = False):
         print(f"  比分锚点  {scan.frames} 帧 / 读取率 {scan.read_ratio:.1%} / "
               f"{len(scan.marks)} 次击杀（已缓存 {cache}）")
     return scan.marks  # type: ignore[return-value]
+
+
+def cmd_score_eval(args) -> int:
+    """对比两份比分击杀表，输出时间戳误差。
+
+    注意：这是独立方法交叉验证，不是真人标注的准确率。
+    """
+    from kingclip.score_eval import compare_marks
+    from kingclip.scoreboard import load_marks
+
+    pred = load_marks(args.pred)
+    truth = load_marks(args.truth)
+    report = compare_marks(pred, truth, tolerance=args.tolerance)
+
+    if not args.json:
+        print()
+        print("── 比分锚点误差（独立方法交叉验证，非真人标注） ──")
+        print(f"  容差      {args.tolerance:.2f}s")
+        print(f"  真值/预测 {len(truth)} / {len(pred)}")
+        print(f"  匹配      {len(report.matched)}（匹配率 {report.match_rate:.1%}）")
+        print(f"  误差      均值 {report.mean_error:.3f}s  中位 {report.median_error:.3f}s"
+              f"  P90 {report.p90_error:.3f}s  最大 {report.max_error:.3f}s")
+        print(f"  仅预测/仅真值 {len(report.pred_only)} / {len(report.truth_only)}")
+        worst = sorted(report.matched, key=lambda m: -m.error)[:5]
+        if worst:
+            print("  最大偏差  " + ", ".join(
+                f"预测 {m.pred.timestamp:.2f}s / 真值 {m.truth.timestamp:.2f}s"
+                f" (差 {m.error:.2f}s)"
+                for m in worst
+            ))
+        print("  提示      差异大的时刻必须抽帧目视核对；此结果不能当产品准确率。")
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_style(args) -> int:
@@ -798,9 +834,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rect", help="手动指定比分区域 x,y,w,h（归一化，逗号分隔）")
     p.add_argument("--min-read-ratio", type=float, default=0.5,
                    help="读取率低于此值判定失败（默认 0.5）")
+    p.add_argument("--use-det", action="store_true",
+                   help="走完整 OCR 检测层（慢但路径独立），用于生成交叉验证真值")
     p.add_argument("--save", help="把扫描结果存成 JSON，供 restyle --score-file 复用")
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser(
+        "score-eval", help="对比两份比分击杀表，算时间戳误差（独立方法交叉验证）"
+    )
+    p.add_argument("--pred", required=True, help="被测结果 JSON（kingclip score --save）")
+    p.add_argument("--truth", required=True, help="独立真值 JSON（更高帧率 + 完整检测层）")
+    p.add_argument("--tolerance", type=float, default=0.75, help="匹配容差（默认 0.75s）")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.set_defaults(func=cmd_score_eval)
 
     p = sub.add_parser("style", help="分析参考视频的剪辑节奏（切点/镜头时长/BPM）")
     p.add_argument("video")

@@ -275,9 +275,14 @@ def scan_scoreboard(
     engine: RapidOcrEngine | None = None,
     max_frames: int = 0,
     min_read_ratio: float = 0.5,
+    use_det: bool = False,
 ) -> ScoreScan:
-    """扫描整段视频，从比分变化提取击杀时刻。"""
-    ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
+    """扫描整段视频，从比分变化提取击杀时刻。
+
+    `use_det=False`（默认）把小 ROI 整块当一行识别，快；
+    `use_det=True` 走完整检测层，慢但路径独立——用于交叉验证真值。
+    """
+    ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=use_det))
     ocr.warmup()
     box = rect or locate_score_rect(meta, engine=engine)
 

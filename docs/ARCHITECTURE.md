@@ -60,6 +60,7 @@ src/kingclip/
 ├─ select.py          素材优先选段：候选质量评分 + 预算内择优
 ├─ motion.py          运动强度曲线 + 锚点扩窗 + 窗口内部收边（保住锚点）
 ├─ scoreboard.py      观战/回放比分锚点：扫描 N vs M → KillMark → Event
+├─ score_eval.py      比分锚点时间戳误差（一对一匹配 + 误差分布，纯函数）
 ├─ audio.py           音轨提取与混音（CLI 与 Web 共用）
 └─ testing/
    └─ synth.py        build_video(...) 合成时间轴已知的测试视频
@@ -83,6 +84,7 @@ src/kingclip/
 | `scan_scoreboard()` | `VideoMeta` + fps/rect | `ScoreScan` | 起 ffmpeg 子进程读帧，结果可缓存 JSON |
 | `merge_anchors()` | `[Event]` + `[KillMark]` | `[Event]` | 无（纯函数，≤2s 去重保留播报） |
 | `trim_quiet_edges()` | `[MotionPoint]` + 窗口 + 锚点 | `HighlightWindow` | 无（纯函数，收边但保住锚点与最短时长） |
+| `compare_marks()` | 预测 + 独立真值 `[KillMark]` | `ScoreEvalReport` | 无（纯函数，一对一匹配 + 误差分布） |
 
 > 除 `analyze()` / `scan_scoreboard()` 外**全部是纯函数或无状态对象**，可独立单测。
 > 344 项测试里纯逻辑部分秒级跑完，含真实 OCR / FFmpeg 的集成测试约 1 分钟。
