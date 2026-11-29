@@ -20,6 +20,7 @@ from kingclip.restyle import (
     reference_durations,
     render_restyle,
     slice_by_durations,
+    slice_by_rhythm,
     snap_durations,
     verify,
 )
@@ -226,3 +227,79 @@ def test_restyle_rejects_missing_bgm(reference, synth_video, tmp_path):
             slices, ClipConfig(**DEMO_CUT), tmp_path / "o2",
             bgm=tmp_path / "nope.m4a",
         )
+
+
+# ---------- 素材优先（shape 模式）----------
+
+
+def test_candidates_carry_event_metadata(synth_video, tmp_path):
+    """候选窗口必须知道自己包含哪些击杀——否则选段没法按档次排序。"""
+    from kingclip.select import build_candidates
+
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an_meta")
+    candidates = build_candidates(analyzed.meta, analyzed.events)
+
+    assert candidates, "合成素材应能提出候选窗口"
+    assert all(c.event_types for c in candidates)
+    assert all(c.duration >= 1.0 for c in candidates)
+    assert max(c.tier for c in candidates) >= 2  # 合成时间轴里有二连/三连
+    assert all(0.0 <= c.quality <= 1.0 for c in candidates)
+
+
+def test_shape_output_is_driven_by_material_not_reference_total(reference, synth_video, tmp_path):
+    """核心承诺：成片多长由素材决定，参考只定节奏密度。
+
+    注意：参考越密（镜头越短），切刀越多、跳掉的间隙也越多，总长会有 15% 左右的
+    自然浮动——这是跳切本身的代价，不是"削足适履"。所以要断言的是
+    「总长贴着素材走」，而不是「和参考总长相等」。
+    """
+    from kingclip.select import build_candidates, select_best
+
+    profile = analyze_style(reference, sample_fps=10.0)
+    pattern = reference_durations(profile, skip_tail=True)
+
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an_shape")
+    spans = [c.span for c in select_best(build_candidates(analyzed.meta, analyzed.events))]
+    assert spans
+    material = sum(s.duration for s in spans)
+
+    dense = sum(s.duration for s in slice_by_rhythm(spans, pattern))
+    sparse = sum(s.duration for s in slice_by_rhythm(spans, pattern[:2]))
+
+    for total, name in ((dense, "密节奏"), (sparse, "疏节奏")):
+        assert total > material * 0.7, f"{name}成片 {total:.2f}s 只用了 {material:.2f}s 素材的七成"
+        assert total <= material + 0.5, f"{name}成片 {total:.2f}s 超过了素材总长"
+
+    # 参考只有 3 秒时，成片也远长于 3 秒——说明没有被参考总长封顶
+    assert sparse > sum(pattern[:2]) * 1.5
+    assert abs(dense - sparse) < 2.0
+
+
+def test_shape_render_matches_plan_and_keeps_audio(reference, synth_video, tmp_path):
+    """跑一次真实渲染：时长与计划一致、有音轨、无字幕文件。"""
+    from kingclip.select import build_candidates, select_best
+
+    profile = analyze_style(reference, sample_fps=10.0)
+    pattern = reference_durations(profile, skip_tail=True)
+
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an_render")
+    spans = [c.span for c in select_best(build_candidates(analyzed.meta, analyzed.events))]
+    slices = slice_by_rhythm(spans, pattern, beats=profile.beat_times)
+    planned = sum(s.duration for s in slices)
+
+    clip_cfg = ClipConfig(
+        **DEMO_CUT, subtitle=cfg.clip.subtitle.model_copy(update={"enabled": False}),
+    )
+    rendered = render_restyle(slices, clip_cfg, tmp_path / "shape_out")
+
+    assert rendered.output_path is not None
+    meta = probe(rendered.output_path)
+    assert meta.duration_sec == pytest.approx(planned, abs=0.8)
+    assert meta.has_audio is True
+    assert not list((tmp_path / "shape_out").rglob("*.ass")), "字幕应为关闭状态"

@@ -403,47 +403,87 @@ def cmd_restyle(args) -> int:
     from kingclip.pipeline import analyze
     from kingclip.restyle import (
         RestyleError,
+        beat_alignment,
         build_spans,
-        build_spans_motion,
+        extend_beats,
         reference_durations,
         render_restyle,
         slice_by_durations,
+        slice_by_rhythm,
+        snap_durations,
         verify,
     )
+    from kingclip.select import build_candidates, dropped_seconds, select_best
     from kingclip.style import StyleProfile
 
     profile = StyleProfile.from_json(args.style)
-    durations = reference_durations(profile, skip_tail=not args.keep_tail)
-    if not durations:
+    pattern = reference_durations(profile, skip_tail=not args.keep_tail)
+    if not pattern:
         print("参考样式里没有镜头信息，请先跑 kingclip style", file=sys.stderr)
         return 2
 
-    alignment = 0.0
-    if not args.no_snap and profile.beat_times:
-        from kingclip.restyle import snap_durations
-
-        durations, alignment = snap_durations(durations, profile.beat_times)
+    # copy 模式先把模板吸到节拍上；shape 模式必须留到切片时再吸，
+    # 否则槽位夹一次就把吸附结果全打乱了。
+    if args.rhythm == "copy" and not args.no_snap and profile.beat_times:
+        pattern, _ = snap_durations(pattern, profile.beat_times)
 
     cfg = load_pipeline_config(args.config)
-    all_spans = []
+    candidates = []
+    fallback_spans = []
     for video in args.videos:
         result = analyze(video, cfg, output_dir=f"out/{Path(video).stem}")
         if args.select == "motion":
-            spans = build_spans_motion(result.meta, result.events, pre_max=args.pre, post_max=args.post)
+            found = build_candidates(
+                result.meta, result.events, pre_max=args.pre, post_max=args.post
+            )
+            if not found:
+                print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
+            candidates.extend(found)
         else:
             spans = build_spans(
                 Path(video), result.meta.duration_sec, result.events,
                 pre=args.pre, post=args.post,
             )
+            if not spans:
+                print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
+            fallback_spans.extend(spans)
+
+    dropped = 0.0
+    if args.select == "motion":
+        chosen = select_best(candidates, max_total=args.max_total)
+        if not chosen:
+            if candidates:
+                shortest = min(c.duration for c in candidates)
+                print(
+                    f"预算 {args.max_total:.1f}s 装不下任何一段高光（最短 {shortest:.1f}s），"
+                    "请调大 --max-total",
+                    file=sys.stderr,
+                )
+            else:
+                print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+            return 2
+        spans = [c.span for c in chosen]
+        dropped = dropped_seconds(candidates, chosen)
+    else:
+        chosen = []
+        spans = fallback_spans
         if not spans:
-            print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
-        all_spans.extend(spans)
+            print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+            return 2
 
-    if not all_spans:
-        print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+    if args.rhythm == "shape":
+        slices = slice_by_rhythm(
+            spans,
+            pattern,
+            beats=() if args.no_snap else profile.beat_times,
+            max_total=args.max_total,
+        )
+    else:
+        slices = slice_by_durations(spans, pattern, max_slices=args.max_slices)
+
+    if not slices:
+        print("切不出任何片段：素材时间太短或预算太小", file=sys.stderr)
         return 2
-
-    slices = slice_by_durations(all_spans, durations, max_slices=args.max_slices)
 
     bgm_path = None
     out_root = args.out or "out/restyled"
@@ -470,19 +510,37 @@ def cmd_restyle(args) -> int:
         print(f"重组失败: {exc}", file=sys.stderr)
         return 2
 
+    planned = round(sum(s.duration for s in slices), 3)
+    ref_total = sum(pattern)
+    got_mean = planned / len(slices) if slices else 0.0
+    ref_mean = ref_total / len(pattern) if pattern else 0.0
+    # 成片可能比参考长，比对时要用外推后的节拍表，否则后半段会被误判为"没踩上"
+    alignment = (
+        beat_alignment(slices, extend_beats(list(profile.beat_times), planned))
+        if profile.beat_times
+        else 0.0
+    )
+
     print()
     print("── 重组结果 ────────────────────────────────────────")
-    print(f"  参考镜头 {len(durations)} 个 → 实际切出 {len(slices)} 段")
-    print(f"  成片      {result.output_path}")
-    print(f"  时长      {result.total_duration:.2f}s（参考 {sum(durations):.2f}s）")
-    if alignment:
-        print(f"  卡点      切点吸附到节拍 命中 {alignment:.0%}")
+    if args.select == "motion" and chosen:
+        print(f"  候选高光  {len(candidates)} 段 / {sum(c.duration for c in candidates):.1f}s")
+        print(
+            f"  入选      {len(chosen)} 段 / {sum(c.duration for c in chosen):.1f}s"
+            f"（丢弃 {dropped:.1f}s）"
+        )
+    print(f"  参考节奏  {len(pattern)} 刀，平均 {ref_mean:.2f}s/刀")
+    print(f"  成片      {len(slices)} 刀，平均 {got_mean:.2f}s/刀，共 {planned:.2f}s")
+    print(f"  输出      {result.output_path}")
+    if profile.beat_times:
+        print(f"  卡点      实测切点踩拍 {alignment:.0%}（参考自身 {profile.beat_aligned_ratio:.0%}）")
     print(f"  背景音乐  {'参考视频原声' if bgm_path else '无（仅游戏原声）'}")
-    problems = verify(result, sum(durations))
+
+    problems = verify(result, planned)
     if problems:
         print("  ⚠ " + "；".join(problems))
     else:
-        print("  校验通过：时长贴合参考、切点误差与音轨正常")
+        print("  校验通过：切点误差、时长一致性与音轨正常")
 
     if args.json:
         print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
@@ -579,7 +637,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="选段方式：motion=按运动强度定宽度（默认），event=固定前后摇")
     p.add_argument("--pre", type=float, default=6.0, help="向前最多保留秒数")
     p.add_argument("--post", type=float, default=4.0, help="向后最多保留秒数")
-    p.add_argument("--max-slices", type=int, default=0, help="最多切几段")
+    p.add_argument("--rhythm", choices=["shape", "copy"], default="shape",
+                   help="shape=素材定总长、参考只定节奏（默认）；copy=照抄参考的镜头数")
+    p.add_argument("--max-total", type=float, default=60.0,
+                   help="成片总时长上限（秒），0 表示不限，完全由素材决定")
+    p.add_argument("--max-slices", type=int, default=0, help="最多切几段（仅 copy 模式）")
     p.add_argument("--keep-tail", action="store_true", help="保留参考视频最后一个镜头")
     p.add_argument("--bgm", choices=["reference", "none"], default="reference",
                    help="背景音乐来源，默认取参考视频的音轨")

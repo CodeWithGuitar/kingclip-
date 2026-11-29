@@ -162,7 +162,14 @@ python -m kingclip style data/ref.mp4
 python -m kingclip restyle data/my_match.mp4 --style out/style/ref.style.json
 ```
 
-产出 `out/restyled/restyled.mp4`。参考视频有几个镜头，成片就有几个镜头。
+产出 `out/restyled/restyled.mp4`。
+
+**成片长度由素材决定，参考只决定节奏**（`--rhythm shape`，默认）：
+素材里有多少值得剪的高光就用多少，参考提供「一刀多长」的序列并在窗口内缩放，
+所以节奏密度和长短交替照抄参考，总长不会被参考视频卡死。
+`--max-total 60` 设上限（默认 60 秒，0 = 不限）。
+
+旧行为（参考 7 个镜头就切 7 刀、总长 = 参考总长）保留为 `--rhythm copy`。
 
 默认行为：
 - **不烧字幕**：识别在后台跑，不往画面上盖「二连击破」这类字（用户看的是操作，不是标签）

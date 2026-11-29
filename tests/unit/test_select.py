@@ -1,0 +1,140 @@
+"""素材优先选段的单元测试：不碰 ffmpeg、不碰视频文件。
+
+质量分是启发式，测试只能保证「排序规则可解释、可复现」，不能保证「和人的主观判断一致」。
+所以这里断言的是规则本身，而不是"某一段一定更好看"。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from kingclip.restyle import SourceSpan
+from kingclip.select import (
+    Candidate,
+    dropped_seconds,
+    score_candidates,
+    select_best,
+)
+
+V = Path("a.mp4")
+
+
+def cand(
+    start: float,
+    duration: float,
+    *,
+    peak: float = 10.0,
+    mean: float = 5.0,
+    tier: int = 2,
+    types: tuple[str, ...] = ("double_kill",),
+) -> Candidate:
+    return Candidate(
+        span=SourceSpan(V, start, round(start + duration, 3)),
+        event_types=types,
+        tier=tier,
+        peak=peak,
+        mean=mean,
+    )
+
+
+# ---------- 打分 ----------
+
+
+def test_quality_is_normalized_between_zero_and_one():
+    scored = score_candidates([cand(0, 3, peak=40), cand(5, 3, peak=5), cand(10, 3, peak=20)])
+    assert all(0.0 <= c.quality <= 1.0 for c in scored)
+
+
+def test_higher_peak_wins_when_other_things_equal():
+    scored = score_candidates([cand(0, 3, peak=30), cand(10, 3, peak=10)])
+    assert scored[0].quality > scored[1].quality
+
+
+def test_higher_tier_wins_when_motion_equal():
+    scored = score_candidates([cand(0, 3, tier=5), cand(10, 3, tier=2)])
+    assert scored[0].quality > scored[1].quality
+
+
+def test_identical_candidates_get_same_score():
+    scored = score_candidates([cand(0, 3), cand(10, 3)])
+    assert scored[0].quality == scored[1].quality
+
+
+def test_single_candidate_does_not_divide_by_zero():
+    scored = score_candidates([cand(0, 3)])
+    assert 0.0 <= scored[0].quality <= 1.0
+
+
+def test_empty_input_scores_nothing():
+    assert score_candidates([]) == []
+
+
+# ---------- 预算内择优 ----------
+
+
+def test_selection_respects_budget():
+    candidates = [cand(i * 5, 3) for i in range(5)]
+    chosen = select_best(candidates, max_total=7.0)
+    assert sum(c.duration for c in chosen) <= 7.0 + 1e-6
+
+
+def test_selection_prefers_higher_quality():
+    low = cand(0, 3, peak=5, mean=2, tier=2)
+    high = cand(10, 3, peak=40, mean=30, tier=5)
+    chosen = select_best([low, high], max_total=3.5)
+    assert [c.span.start for c in chosen] == [10.0]
+
+
+def test_selection_returns_chronological_order():
+    a = cand(20, 3, peak=30)
+    b = cand(0, 3, peak=30)
+    chosen = select_best([a, b], max_total=10.0)
+    assert [c.span.start for c in chosen] == [0.0, 20.0]
+
+
+def test_unlimited_budget_keeps_everything():
+    candidates = [cand(i * 5, 3) for i in range(4)]
+    chosen = select_best(candidates, max_total=0.0)
+    assert len(chosen) == 4
+
+
+def test_short_candidates_are_dropped():
+    chosen = select_best([cand(0, 0.6), cand(10, 3)], max_total=60.0)
+    assert [c.span.start for c in chosen] == [10.0]
+
+
+def test_skips_candidate_that_does_not_fit_instead_of_truncating():
+    """预算装不下就跳过，让更短的补位——截断会把这一波击杀的收尾砍掉。"""
+    big = cand(0, 6, peak=50, mean=50, tier=5)
+    small = cand(10, 2, peak=5, mean=5, tier=2)
+    chosen = select_best([big, small], max_total=3.0)
+    assert [c.span.start for c in chosen] == [10.0]
+
+
+def test_empty_budget_returns_nothing_instead_of_best_effort():
+    assert select_best([cand(0, 5)], max_total=1.0) == []
+
+
+def test_no_candidates_returns_empty():
+    assert select_best([], max_total=60.0) == []
+
+
+def test_all_too_short_returns_empty():
+    assert select_best([cand(0, 0.3), cand(5, 0.4)], max_total=60.0) == []
+
+
+# ---------- 丢弃统计 ----------
+
+
+def test_dropped_seconds_counts_unselected_material():
+    candidates = [cand(0, 3, peak=50), cand(10, 2, peak=5)]
+    chosen = select_best(candidates, max_total=3.5)
+    assert dropped_seconds(candidates, chosen) == pytest.approx(2.0)
+
+
+def test_dropped_seconds_zero_when_everything_selected():
+    candidates = [cand(0, 3), cand(6, 2)]
+    chosen = select_best(candidates, max_total=60.0)
+    assert dropped_seconds(candidates, chosen) == 0.0

@@ -1,11 +1,13 @@
 """按参考视频的节奏重组自己的素材。
 
-思路：先把「我的素材」拼成一条虚拟的连续带（每个高光窗口一段），
-再按参考视频的镜头时长序列，从这条带上连续切下去。
-这样参考视频有几个镜头，成片就有几个镜头，节奏天然一致。
+两种模式：
+- **shape（默认）**：素材决定剪什么、总共多长；参考只提供「一刀多长」的节奏序列，
+  按顺序循环并整体缩放到窗口内，因此长短交替的形状保留，但不强制镜头数一致。
+- **copy**：参考几个镜头就切几刀，总长等于参考总长。素材比参考多时会把好画面丢掉，
+  保留它只是为了兼容旧结果。
 
 不做的事（不要假装做了）：变速、转场、特效 —— 它们需要第二层处理，
-本轮只解决「节奏像不像」。
+本模块只解决「节奏像不像」。
 """
 
 from __future__ import annotations
@@ -209,6 +211,158 @@ def slice_by_durations(
         cursor = chosen + 1
 
     return slices
+
+
+def extend_beats(beats: list[float], until: float) -> list[float]:
+    """把节拍网格按周期外推到 until 秒。
+
+    为什么需要：BGM 是循环铺满成片的（`-stream_loop -1`），但节拍表只有参考
+    视频那么长。素材比参考长时，后面几刀就"无拍可踩"——实测 5 个窗口时
+    14.5s 的成片只有前 7 刀踩上，后面全偏。
+
+    假设：音乐循环长度是节拍周期的整数倍（参考 8.0s = 16 × 0.5s，成立）。
+    如果不是整数倍，循环接缝处会有一次相位跳变，外推值会偏——这一点无法从
+    单次音频分析里消除，已在文档中标注为已知限制。
+    """
+    if not beats or until <= beats[-1]:
+        return list(beats)
+    if len(beats) < 2:
+        return list(beats)
+    period = float(np.median(np.diff(np.asarray(beats, dtype=np.float64))))
+    if period <= 1e-6:
+        return list(beats)
+
+    out = list(beats)
+    t = out[-1] + period
+    # 上限保护：避免异常周期把列表撑爆
+    while t <= until + period and len(out) < len(beats) + 10000:
+        out.append(round(t, 3))
+        t += period
+    return out
+
+
+def slice_by_rhythm(
+    spans: list[SourceSpan],
+    pattern: list[float],
+    *,
+    beats: list[float] | tuple[float, ...] = (),
+    max_total: float = 0.0,
+    min_shot: float = 0.45,
+    min_gap: float = 0.25,
+    snap_tolerance: float | None = None,
+) -> list[Slice]:
+    """按参考的镜头时长「形状」切，总长由素材决定。
+
+    与 slice_by_durations 的根本区别：
+    - `slice_by_durations`：参考 7 个镜头就切 7 刀，总长 = 参考总长（把素材削足适履）
+    - `slice_by_rhythm`：素材有多少好画面就用多少，参考只提供「一刀多长」的序列，
+      按顺序循环使用，因此长-短交替的形状得以保留
+
+    一个窗口内部要切多刀时，**必须留出 min_gap 的空隙**：
+    紧挨着切等于拼接连续画面，观众看不到"切"——上一轮的闭环验证已经踩过这个坑。
+    短到切不动的窗口（< 平均镜头 × 1.6）整段保留，不硬劈。
+
+    卡点必须在这里吸，不能先吸模板再切：
+    模板只决定"想切多长"，真实切点还要被槽位和素材尾巴夹一次，
+    提前吸附的结果到这一步全被打乱（实测吸附率 0%）。所以按**输出时间轴上的
+    累计边界**去够最近的节拍。
+    """
+    if not spans or not pattern:
+        return []
+
+    usable = [d for d in pattern if d >= min_shot]
+    if not usable:
+        return []
+    mean_len = sum(usable) / len(usable)
+    beat_list = list(beats)
+    if beat_list:
+        # 成片可能比参考长（素材更多），先把节拍网格外推到位
+        horizon = sum(s.duration for s in spans)
+        if max_total > 0:
+            horizon = min(horizon, max_total)
+        beat_list = extend_beats(beat_list, horizon)
+    beat_arr = np.asarray(beat_list, dtype=np.float64) if beat_list else None
+    if beat_arr is not None and snap_tolerance is None:
+        # 容差取「半个节拍周期」：这是到最近节拍的最大可能距离，
+        # 也就是"能吸的全吸上"。实测 0.15 → 38%，0.25 → 100%，时长只多 0.4s。
+        period = float(np.median(np.diff(beat_arr))) if len(beat_arr) > 1 else 0.5
+        snap_tolerance = min(0.25, period * 0.5)
+
+    slices: list[Slice] = []
+    total = 0.0
+    out_cursor = 0.0  # 成片时间轴上的已用长度，用于对齐节拍
+    pi = 0
+
+    for span in spans:
+        if span.duration < min_shot:
+            continue
+        budget = (max_total - total) if max_total > 0 else span.duration
+        if budget < min_shot:
+            break
+        width = min(span.duration, budget)
+
+        # 这个窗口按参考密度该切成几刀；同时保证每刀不短于 min_shot、间隙不小于 min_gap
+        k = max(1, int(round(width / (mean_len + min_gap))))
+        while k > 1 and (width / k - min_gap) < min_shot:
+            k -= 1
+        # 取本窗口要用的 k 个 pattern 值，整体缩放到「填满窗口」而不是照搬绝对值。
+        # 照搬绝对值时，pattern 均值比槽位小就会留下巨大空档（实测素材只用上 64%）；
+        # 缩放后形状（长-短比例）不变，但能吃满窗口。
+        wants = [usable[(pi + t) % len(usable)] for t in range(k)]
+        gaps_total = k * min_gap if k > 1 else 0.0
+        usable_total = max(width - gaps_total, k * min_shot)
+        scale = usable_total / sum(wants) if sum(wants) > 0 else 1.0
+        pi += k
+
+        cursor = round(span.start, 3)
+        for want in wants:
+            remaining = round(span.end - cursor, 3)
+            if remaining < min_shot:
+                break
+            # 太短切不动时（k==1）整段保留，保住动作完整
+            planned = remaining if k == 1 else min(want * scale, remaining)
+            planned = round(max(planned, min_shot), 3)
+            take = planned
+
+            if beat_arr is not None and len(beat_arr) and snap_tolerance > 0:
+                target = out_cursor + take
+                nearest = float(beat_arr[int(np.argmin(np.abs(beat_arr - target)))])
+                snapped = round(nearest - out_cursor, 3)
+                # 只接受落在「本段剩余」范围内的吸附值，否则会切到不存在的画面
+                if abs(nearest - target) <= snap_tolerance and min_shot <= snapped <= remaining:
+                    take = snapped
+
+            if take < min_shot:
+                break
+            slices.append(
+                Slice(video=span.video, start=cursor, duration=round(take, 3))
+            )
+            total += take
+            out_cursor = round(out_cursor + take, 3)
+            # 下一刀从跳切间隙之后开始：没有间隙就拼成了连续画面，观众看不到"切"
+            cursor = round(cursor + take + (min_gap if k > 1 else 0.0), 3)
+            if k == 1:
+                break
+
+    return slices
+
+
+def beat_alignment(
+    slices: list[Slice], beats: list[float], *, tolerance: float = 0.06
+) -> float:
+    """实测切点踩在节拍上的比例。
+
+    必须用**渲染前的真实切点**算，而不是用吸附前的计划值——
+    否则报告的是"我以为吸上了"，不是"实际吸上了"。
+    """
+    if not slices or not beats:
+        return 0.0
+    beat_arr = np.asarray(beats, dtype=np.float64)
+    boundaries = np.cumsum([s.duration for s in slices])
+    hits = sum(
+        1 for b in boundaries if float(np.min(np.abs(beat_arr - b))) <= tolerance
+    )
+    return round(hits / len(boundaries), 3)
 
 
 def snap_durations(

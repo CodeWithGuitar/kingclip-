@@ -10,9 +10,12 @@ from kingclip.detect.dedupe import Event
 from kingclip.restyle import (
     RestyleError,
     SourceSpan,
+    beat_alignment,
     build_spans,
+    extend_beats,
     reference_durations,
     slice_by_durations,
+    slice_by_rhythm,
     snap_durations,
 )
 from kingclip.style import StyleProfile
@@ -222,3 +225,134 @@ def test_snap_keeps_total_close_to_original():
 BEATS = [round(i * 0.5, 3) for i in range(40)]  # 120 BPM
 
 
+
+
+# ---------- 节拍网格外推 ----------
+
+
+def _grid(period: float = 0.5, count: int = 20) -> list[float]:
+    return [round(i * period, 3) for i in range(count)]
+
+
+def test_extend_beats_covers_requested_length():
+    extended = extend_beats(_grid(0.5, 20), 25.0)
+    assert extended[-1] >= 25.0
+    assert extended[:20] == _grid(0.5, 20)
+
+
+def test_extend_beats_keeps_period():
+    extended = extend_beats(_grid(0.5, 4), 5.0)
+    steps = [round(b - a, 3) for a, b in zip(extended, extended[1:], strict=False)]
+    assert all(abs(s - 0.5) < 1e-6 for s in steps)
+
+
+def test_extend_beats_noop_when_long_enough():
+    beats = _grid(0.5, 20)
+    assert extend_beats(beats, 5.0) == beats
+
+
+def test_extend_beats_single_beat_cannot_be_extended():
+    assert extend_beats([1.0], 10.0) == [1.0]
+
+
+def test_extend_beats_empty():
+    assert extend_beats([], 10.0) == []
+
+
+# ---------- 节奏形状迁移 ----------
+
+
+PATTERN = [2.0, 1.0, 0.5, 1.5, 1.0, 0.75, 1.25]
+
+
+def test_rhythm_total_follows_material_not_reference():
+    """核心承诺：素材 3 段 × 3s，成片就该 3 段那么长，而不是被削成参考的 8s。"""
+    spans = [SourceSpan(V, i * 10.0, i * 10.0 + 3.0) for i in range(3)]
+    slices = slice_by_rhythm(spans, PATTERN)
+    total = sum(s.duration for s in slices)
+    assert total > sum(PATTERN) * 0.8, f"成片 {total:.2f}s 被削成了参考长度"
+    assert total <= 9.0 + 1e-6
+
+
+def test_rhythm_reference_length_does_not_cap_output():
+    short_ref = [0.5, 0.5]  # 参考只有 1 秒
+    spans = [SourceSpan(V, 0.0, 6.0)]
+    slices = slice_by_rhythm(spans, short_ref)
+    assert sum(s.duration for s in slices) > 1.5
+
+
+def test_rhythm_slices_never_overlap():
+    spans = [SourceSpan(V, 0.0, 9.0)]
+    slices = slice_by_rhythm(spans, PATTERN)
+    ordered = sorted(slices, key=lambda s: s.start)
+    for prev, cur in zip(ordered, ordered[1:], strict=False):
+        assert cur.start >= prev.end - 1e-6, f"切片重叠: {prev} / {cur}"
+
+
+def test_rhythm_leaves_gap_between_shots_of_same_window():
+    """同窗口内多刀必须留空隙，否则拼出来是连续画面，观众看不到切。"""
+    spans = [SourceSpan(V, 0.0, 9.0)]
+    slices = slice_by_rhythm(spans, PATTERN)
+    assert len(slices) >= 2
+    ordered = sorted(slices, key=lambda s: s.start)
+    gaps = [round(b.start - a.end, 3) for a, b in zip(ordered, ordered[1:], strict=False)]
+    assert max(gaps) >= 0.2, f"没有跳切间隙: {gaps}"
+
+
+def test_rhythm_short_window_kept_whole():
+    """切不动的短窗口整段保留，保住动作完整。"""
+    spans = [SourceSpan(V, 5.0, 7.0)]
+    slices = slice_by_rhythm(spans, PATTERN)
+    assert len(slices) == 1
+    assert slices[0].duration == pytest.approx(2.0)
+
+
+def test_rhythm_respects_max_total():
+    spans = [SourceSpan(V, 0.0, 20.0)]
+    slices = slice_by_rhythm(spans, PATTERN, max_total=6.0)
+    assert sum(s.duration for s in slices) <= 6.0 + 1e-6
+
+
+def test_rhythm_min_shot_respected():
+    spans = [SourceSpan(V, 0.0, 8.0)]
+    for piece in slice_by_rhythm(spans, [0.3, 0.3, 2.0], min_shot=0.45):
+        assert piece.duration >= 0.45 - 1e-6
+
+
+def test_rhythm_empty_inputs():
+    assert slice_by_rhythm([], PATTERN) == []
+    assert slice_by_rhythm([SourceSpan(V, 0, 5)], []) == []
+
+
+def test_rhythm_pattern_all_too_short():
+    assert slice_by_rhythm([SourceSpan(V, 0, 5)], [0.1, 0.2]) == []
+
+
+# ---------- 卡点 ----------
+
+
+def test_rhythm_boundaries_land_on_beats():
+    beats = _grid(0.5, 60)
+    spans = [SourceSpan(V, 0.0, 3.0), SourceSpan(V, 10.0, 13.0), SourceSpan(V, 20.0, 23.0)]
+    slices = slice_by_rhythm(spans, PATTERN, beats=beats)
+    assert beat_alignment(slices, beats) >= 0.8
+
+
+def test_rhythm_beats_extended_beyond_reference_length():
+    """成片比参考长时也要能踩拍，否则后半段全在拍外。"""
+    beats = _grid(0.5, 16)  # 只有 8 秒
+    spans = [SourceSpan(V, 0.0, 20.0)]
+    slices = slice_by_rhythm(spans, PATTERN, beats=beats)
+    assert sum(s.duration for s in slices) > 8.0
+    extended = extend_beats(beats, sum(s.duration for s in slices))
+    assert beat_alignment(slices, extended) >= 0.8
+
+
+def test_rhythm_without_beats_still_slices():
+    slices = slice_by_rhythm([SourceSpan(V, 0.0, 5.0)], PATTERN)
+    assert slices
+
+
+def test_beat_alignment_zero_without_beats():
+    slices = slice_by_rhythm([SourceSpan(V, 0.0, 5.0)], PATTERN)
+    assert beat_alignment(slices, []) == 0.0
