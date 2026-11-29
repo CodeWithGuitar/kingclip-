@@ -33,6 +33,7 @@ def cand(
     mean: float = 5.0,
     tier: int = 2,
     types: tuple[str, ...] = ("double_kill",),
+    kills: int = 1,
 ) -> Candidate:
     return Candidate(
         span=SourceSpan(V, start, round(start + duration, 3)),
@@ -40,6 +41,7 @@ def cand(
         tier=tier,
         peak=peak,
         mean=mean,
+        kill_count=kills,
     )
 
 
@@ -246,6 +248,7 @@ def test_build_candidates_passes_trim_ratio(monkeypatch):
 
     monkeypatch.setattr(sel, "motion_curve", fake_curve)
     monkeypatch.setattr(sel, "expand_around_anchors", fake_expand)
+    monkeypatch.setattr(sel, "scan_death_frames", lambda meta, **kw: [])
 
     class Meta:
         path = str(V)
@@ -256,3 +259,47 @@ def test_build_candidates_passes_trim_ratio(monkeypatch):
     assert seen["trim_ratio"] == 0.75
     assert seen["pre_max"] == 6.0
     assert seen["post_max"] == 4.0
+
+
+# ---------- 击杀密度优先 + 均衡取样 ----------
+
+
+def test_kill_count_dominates_score():
+    """动作量高但没击杀的窗口，分数必须低于杀得更多的窗口。"""
+    few = [cand(0, 3.0, peak=100, mean=90, tier=1, kills=1)]
+    many = [cand(10, 3.0, peak=10, mean=5, tier=1, kills=4)]
+    scored = score_candidates(few + many)
+    assert scored[1].quality > scored[0].quality
+
+
+def test_score_candidates_serializes_kill_count():
+    scored = score_candidates([cand(0, 3.0, kills=3)])
+    assert scored[0].as_dict()["kill_count"] == 3
+
+
+def test_select_best_balances_across_timeline():
+    """后段候选分数全高时，前段也必须至少入选一个。"""
+    cands = [
+        cand(0, 2.0, peak=1, mean=1, tier=1, kills=1),   # 前段
+        cand(3, 2.0, peak=1, mean=1, tier=1, kills=1),
+        cand(20, 2.0, peak=100, mean=100, tier=5, kills=5),
+        cand(23, 2.0, peak=100, mean=100, tier=5, kills=5),
+        cand(26, 2.0, peak=100, mean=100, tier=5, kills=5),
+        cand(29, 2.0, peak=100, mean=100, tier=5, kills=5),
+    ]
+    chosen = select_best(cands, max_total=6.5)
+    assert any(c.span.start < 10 for c in chosen), "前半段被整段丢弃了"
+    assert len(chosen) >= 3
+
+
+def test_select_best_small_budget_falls_back_to_quality():
+    """预算太小装不下保底时，退回纯质量排序，不硬塞。"""
+    cands = [cand(0, 2.0, peak=1, kills=1), cand(20, 2.0, peak=100, kills=5)]
+    chosen = select_best(cands, max_total=2.5)
+    assert len(chosen) == 1
+    assert chosen[0].span.start == 20.0
+
+
+def test_select_best_unlimited_budget_keeps_all():
+    cands = [cand(0, 2.0), cand(10, 2.0), cand(20, 2.0)]
+    assert len(select_best(cands, max_total=0)) == 3

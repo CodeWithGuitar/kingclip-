@@ -24,18 +24,28 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kingclip.detect.dedupe import Event
 from kingclip.motion import expand_around_anchors, motion_curve
 from kingclip.restyle import SourceSpan
+from kingclip.screen_filter import scan_death_frames
 
-# 三项权重。峰值最高是因为"高光"本身指的是爆发时刻；
-# 平均动作量防止单帧闪烁被判成高光；档次只作为同分时的排序依据。
-PEAK_WEIGHT = 0.45
-MEAN_WEIGHT = 0.35
-TIER_WEIGHT = 0.20
+# 权重（2026-11-29 重做）。旧版是 0.45 峰值 + 0.35 平均动作 + 0.20 档次，
+# 但比分锚点下 tier 恒为 1，档次项形同虚设，评分退化成"谁动作大谁上"——
+# 实测把前半场 5 个真实团战全淘汰，成片只来自后半段。
+# 新权重让"这一波杀了几个人"成为主信号，动作量退为辅助：
+KILL_WEIGHT = 0.50   # 窗口内击杀数（归一化后）
+PEAK_WEIGHT = 0.20   # 动作峰值
+MEAN_WEIGHT = 0.15   # 平均动作量
+TIER_WEIGHT = 0.15   # 事件档次（播报素材仍有区分度）
+
+# 均衡取样：把素材按时间切成若干桶，每桶至少选 N 个，
+# 防止某一桶整体分数偏高就把整段素材占满。
+BALANCE_BUCKETS = 4
+BALANCE_MIN_PER_BUCKET = 1
 
 # 短于这个时长的窗口不进入候选：一刀不到 1 秒，观众看不清在打什么。
 MIN_CANDIDATE_SEC = 1.0
@@ -50,6 +60,8 @@ class Candidate:
     tier: int
     peak: float
     mean: float
+    # 窗口内的击杀数（由事件回填；比分锚点时每次击杀 tier 都是 1）
+    kill_count: int = 0
     quality: float = 0.0
 
     @property
@@ -65,6 +77,7 @@ class Candidate:
             "tier": self.tier,
             "peak": round(self.peak, 2),
             "mean": round(self.mean, 2),
+            "kill_count": self.kill_count,
             "quality": round(self.quality, 3),
         }
 
@@ -86,9 +99,12 @@ def score_candidates(candidates: list[Candidate]) -> list[Candidate]:
     peaks = _normalize([c.peak for c in candidates])
     means = _normalize([c.mean for c in candidates])
     tiers = _normalize([float(c.tier) for c in candidates])
+    # 击杀数是已归一化的 0~1 分数，直接除以最大击杀数即可
+    max_kills = max(c.kill_count for c in candidates)
+    kills = [c.kill_count / max_kills if max_kills > 0 else 0.5 for c in candidates]
     scored: list[Candidate] = []
-    for cand, p, m, t in zip(candidates, peaks, means, tiers, strict=True):
-        quality = PEAK_WEIGHT * p + MEAN_WEIGHT * m + TIER_WEIGHT * t
+    for cand, k, p, m, t in zip(candidates, kills, peaks, means, tiers, strict=True):
+        quality = KILL_WEIGHT * k + PEAK_WEIGHT * p + MEAN_WEIGHT * m + TIER_WEIGHT * t
         scored.append(replace(cand, quality=round(quality, 4)))
     return scored
 
@@ -102,11 +118,15 @@ def build_candidates(
     pre_max: float = 6.0,
     post_max: float = 4.0,
     trim_ratio: float = 0.5,
+    drop_death_screens: bool = True,
+    death_fps: float = 2.0,
+    max_death_ratio: float = 0.25,
 ) -> list[Candidate]:
     """从一段素材里提取候选高光窗口并打分。
 
     窗口位置由击杀播报决定（检测可靠），宽度由运动曲线决定（动作落下去就收）。
     窗口内部再按 `trim_ratio` 收边，去掉两端残留的平静帧（0 可关闭）。
+    `drop_death_screens=True` 时剔除死亡/复活界面占比过高的窗口。
     事件类型与档次按"时间落在窗口内"回填——窗口合并后仍能知道这一波包含哪些击杀。
     """
     if not events:
@@ -123,9 +143,22 @@ def build_candidates(
         return []
 
     target = Path(video) if video else Path(meta.path)
+    death_times = (
+        [m.timestamp for m in scan_death_frames(meta, fps=death_fps)]
+        if drop_death_screens else []
+    )
+
     raw: list[Candidate] = []
+    dropped_death: list[str] = []
     for win in windows:
         inside = [e for e in events if win.start - 0.01 <= e.timestamp <= win.end + 0.01]
+        # 窗口内死亡帧占比：用采样点数近似，不必逐帧解码第二遍
+        span = max(win.end - win.start, 0.001)
+        expected = max(1, int(span * death_fps))
+        deaths = sum(1 for t in death_times if win.start <= t <= win.end)
+        if expected and deaths / expected > max_death_ratio:
+            dropped_death.append(f"{win.start:.1f}s")
+            continue
         raw.append(
             Candidate(
                 span=SourceSpan(target, win.start, win.end),
@@ -133,8 +166,12 @@ def build_candidates(
                 tier=max((e.tier for e in inside), default=0),
                 peak=win.peak,
                 mean=win.score,
+                kill_count=len(inside),
             )
         )
+    if dropped_death:
+        print(f"  过滤复活界面：丢掉 {len(dropped_death)} 个窗口（{', '.join(dropped_death[:5])}）",
+              file=sys.stderr)
     return score_candidates(raw)
 
 
@@ -161,15 +198,57 @@ def select_best(
     ranked = sorted(usable, key=lambda c: (-c.quality, c.span.start))
     chosen: list[Candidate] = []
     total = 0.0
-    for cand in ranked:
-        if max_total > 0 and total + cand.duration > max_total + 1e-6:
-            continue
+
+    def fits(cand: Candidate) -> bool:
+        return not (max_total > 0 and total + cand.duration > max_total + 1e-6)
+
+    def add(cand: Candidate) -> None:
+        nonlocal total
         chosen.append(cand)
         total += cand.duration
+
+    # 第一轮：每个时间桶先保底取一个，避免"后段分数整体高就把前半场全丢"。
+    # 只有预算足够时才做保底；预算连桶数都不够时退回纯质量排序。
+    if max_total <= 0 or max_total >= sum(
+        min(c.duration for c in group)
+        for group in _time_buckets(usable)
+        if group
+    ):
+        for group in _time_buckets(usable):
+            picked = 0
+            for cand in group:  # group 已按质量降序
+                if picked >= BALANCE_MIN_PER_BUCKET:
+                    break
+                if fits(cand):
+                    add(cand)
+                    picked += 1
+
+    # 第二轮：剩余预算按质量从高到低补齐
+    for cand in ranked:
+        if cand in chosen:
+            continue
+        if not fits(cand):
+            continue
+        add(cand)
         if max_total > 0 and total >= max_total - 0.5:
             break
 
     return sorted(chosen, key=lambda c: (str(c.span.video), c.span.start))
+
+
+def _time_buckets(candidates: list[Candidate]) -> list[list[Candidate]]:
+    """把候选按素材时间均分成 N 桶，桶内按质量降序。"""
+    if not candidates:
+        return []
+    starts = [c.span.start for c in candidates]
+    lo, hi = min(starts), max(starts)
+    if hi - lo < 1e-6:
+        return [sorted(candidates, key=lambda c: -c.quality)]
+    buckets: list[list[Candidate]] = [[] for _ in range(BALANCE_BUCKETS)]
+    for cand in candidates:
+        idx = min(BALANCE_BUCKETS - 1, int((cand.span.start - lo) / (hi - lo) * BALANCE_BUCKETS))
+        buckets[idx].append(cand)
+    return [sorted(group, key=lambda c: -c.quality) for group in buckets]
 
 
 def dropped_seconds(candidates: list[Candidate], chosen: list[Candidate]) -> float:

@@ -57,7 +57,8 @@ src/kingclip/
 ├─ conform.py         多规格归一：目标规格选择 + 缩放补边滤镜
 ├─ style.py           参考视频风格分析：切点 / 镜头时长 / BPM / 节拍 / 疑似慢动作段
 ├─ restyle.py         按参考节奏重组素材（节奏形状迁移、跳切、卡点、慢动作复制、参考原声）
-├─ select.py          素材优先选段：候选质量评分 + 预算内择优
+├─ select.py          素材优先选段：击杀密度评分 + 时间桶均衡 + 预算内择优
+├─ screen_filter.py   复活/观战界面检测（灰度 + 量化颜色数双阈值）
 ├─ motion.py          运动强度曲线 + 锚点扩窗 + 窗口内部收边（保住锚点）
 ├─ scoreboard.py      观战/回放比分锚点：扫描 N vs M → KillMark → Event
 ├─ score_eval.py      比分锚点时间戳误差（一对一匹配 + 误差分布，纯函数）
