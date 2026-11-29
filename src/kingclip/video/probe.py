@@ -24,6 +24,9 @@ class VideoMeta:
     pix_fmt: str
     rotation: int = 0
     has_audio: bool = False
+    # 音轨时长。成片长度要跟参考视频的音乐走，所以必须单独量音轨而不是用容器时长。
+    # 无音轨或读不到时为 0.0。
+    audio_duration_sec: float = 0.0
     bit_rate: int = 0
     size_bytes: int = 0
 
@@ -53,6 +56,7 @@ class VideoMeta:
             "codec": self.codec,
             "pix_fmt": self.pix_fmt,
             "has_audio": self.has_audio,
+            "audio_duration_sec": round(self.audio_duration_sec, 3),
             "bit_rate": self.bit_rate,
             "size_bytes": self.size_bytes,
         }
@@ -152,6 +156,17 @@ def probe(path: str | Path) -> VideoMeta:
         except (TypeError, ValueError):
             continue
 
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    audio_duration = 0.0
+    if audio_stream is not None:
+        for raw in (audio_stream.get("duration"), fmt.get("duration")):
+            try:
+                audio_duration = float(raw)
+                if audio_duration > 0:
+                    break
+            except (TypeError, ValueError):
+                continue
+
     return VideoMeta(
         path=str(video.resolve()),
         width=width,
@@ -161,7 +176,8 @@ def probe(path: str | Path) -> VideoMeta:
         codec=str(video_stream.get("codec_name") or ""),
         pix_fmt=str(video_stream.get("pix_fmt") or ""),
         rotation=_extract_rotation(video_stream),
-        has_audio=any(s.get("codec_type") == "audio" for s in streams),
+        has_audio=audio_stream is not None,
+        audio_duration_sec=audio_duration,
         bit_rate=int(float(fmt.get("bit_rate") or 0)),
         size_bytes=int(float(fmt.get("size") or video.stat().st_size)),
     )

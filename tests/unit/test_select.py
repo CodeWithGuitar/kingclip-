@@ -14,6 +14,8 @@ from kingclip.restyle import SourceSpan
 from kingclip.select import (
     Candidate,
     dropped_seconds,
+    plan_budget,
+    plan_slices,
     score_candidates,
     select_best,
 )
@@ -138,3 +140,87 @@ def test_dropped_seconds_zero_when_everything_selected():
     candidates = [cand(0, 3), cand(6, 2)]
     chosen = select_best(candidates, max_total=60.0)
     assert dropped_seconds(candidates, chosen) == 0.0
+
+
+# ---------- 时长预算 ----------
+
+
+def test_budget_music_is_smaller_than_material():
+    b = plan_budget(19.7, music=10.0)
+    assert b.target == pytest.approx(10.0)
+    assert b.reason == "music"
+    assert "参考音乐" in b.label
+
+
+def test_budget_material_is_smaller_than_music():
+    b = plan_budget(8.0, music=30.0)
+    assert b.target == pytest.approx(8.0)
+    assert b.reason == "material"
+    assert "素材" in b.label
+
+
+def test_budget_user_cap_wins():
+    b = plan_budget(19.7, music=30.0, user_max=6.0)
+    assert b.target == pytest.approx(6.0)
+    assert b.reason == "user"
+    assert "上限" in b.label
+
+
+def test_budget_without_music_uses_material():
+    b = plan_budget(12.0)
+    assert b.target == pytest.approx(12.0)
+    assert b.reason == "material"
+
+
+def test_budget_without_material_is_empty():
+    b = plan_budget(0.0, music=30.0)
+    assert b.target == 0.0
+    assert b.reason == "empty"
+
+
+def test_budget_never_exceeds_any_constraint():
+    b = plan_budget(19.7, music=10.0, user_max=6.0)
+    assert b.target <= 19.7 and b.target <= 10.0 and b.target <= 6.0
+
+
+# ---------- 按预算补足 ----------
+
+
+PATTERN = [2.0, 1.0, 0.5, 1.5, 1.0, 0.75, 1.25]
+
+
+def test_plan_slices_reaches_target_when_material_is_plentiful():
+    candidates = [cand(i * 4.0, 3.8, peak=10 + i) for i in range(6)]
+    _chosen, slices = plan_slices(candidates, pattern=PATTERN, target=10.0)
+    produced = sum(s.duration for s in slices)
+    assert produced >= 10.0 * 0.9, f"只产出 {produced:.2f}s，没补到 10s"
+
+
+def test_plan_slices_never_exceeds_target():
+    candidates = [cand(i * 4.0, 3.8, peak=10 + i) for i in range(6)]
+    _chosen, slices = plan_slices(candidates, pattern=PATTERN, target=10.0)
+    assert sum(s.duration for s in slices) <= 10.0 + 0.05
+
+
+def test_plan_slices_stops_when_material_runs_out():
+    candidates = [cand(0, 2.0), cand(10, 2.0)]
+    _chosen, slices = plan_slices(candidates, pattern=PATTERN, target=60.0)
+    assert 0 < sum(s.duration for s in slices) <= 4.1
+
+
+def test_plan_slices_empty_candidates():
+    assert plan_slices([], pattern=PATTERN, target=10.0) == ([], [])
+
+
+def test_plan_slices_target_zero_keeps_everything():
+    candidates = [cand(0, 3.0), cand(10, 3.0)]
+    chosen, slices = plan_slices(candidates, pattern=PATTERN, target=0.0)
+    assert len(chosen) == 2
+    assert sum(s.duration for s in slices) > 0
+
+
+def test_plan_slices_uses_best_candidate_first():
+    low = cand(0, 3.0, peak=5, mean=2, tier=2)
+    high = cand(10, 3.0, peak=50, mean=40, tier=5)
+    chosen, _slices = plan_slices([low, high], pattern=PATTERN, target=3.2)
+    assert [c.span.start for c in chosen] == [10.0]

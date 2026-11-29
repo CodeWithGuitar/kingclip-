@@ -176,3 +176,116 @@ def dropped_seconds(candidates: list[Candidate], chosen: list[Candidate]) -> flo
         sum(c.duration for c in candidates if (str(c.span.video), c.span.start) not in chosen_keys),
         2,
     )
+
+
+@dataclass(frozen=True)
+class Budget:
+    """成片时长预算，以及它被谁卡住。
+
+    三条约束取最小值：
+    - 素材容量：素材里真正值得剪的量（再多也没有好画面了）
+    - 参考音乐：参考视频音轨多长，成片就该多长（一首歌的体量）
+    - 手动上限：用户显式指定
+
+    把"被谁卡住"记下来，是为了让用户一眼看懂为什么是这个长度，
+    而不是看到 12 秒就去猜是不是又出 bug 了。
+    """
+
+    target: float
+    capacity: float
+    music: float
+    user_max: float
+    reason: str  # music / material / user / empty
+
+    @property
+    def label(self) -> str:
+        if self.reason == "music":
+            return f"参考音乐 {self.music:.1f}s"
+        if self.reason == "material":
+            return f"素材只够 {self.capacity:.1f}s"
+        if self.reason == "user":
+            return f"手动上限 {self.user_max:.1f}s"
+        return "没有可用素材"
+
+
+def plan_budget(capacity: float, *, music: float = 0.0, user_max: float = 0.0) -> Budget:
+    """算成片目标时长：三者取最小。纯函数。
+
+    music / user_max 传 0 表示不参与约束（参考没音轨、用户没设上限）。
+    """
+    capacity = max(0.0, capacity)
+    music = max(0.0, music)
+    user_max = max(0.0, user_max)
+
+    if capacity <= 0:
+        return Budget(0.0, 0.0, music, user_max, "empty")
+
+    target, reason = capacity, "material"
+    if 0 < music < target:
+        target, reason = music, "music"
+    if 0 < user_max < target:
+        target, reason = user_max, "user"
+    return Budget(round(target, 3), round(capacity, 3), music, user_max, reason)
+
+
+def plan_slices(
+    candidates: list[Candidate],
+    *,
+    pattern: list[float],
+    beats: list[float] | tuple[float, ...] = (),
+    target: float = 0.0,
+    max_rounds: int = 4,
+) -> tuple[list[Candidate], list]:
+    """按预算选段并切片，尽量把成片拉到目标时长。
+
+    为什么要补：选段是按整窗口拿的，而切片要给每刀留跳切间隙，
+    实际成片只有选中素材的 ~85%。只选一轮的话，"按音乐 10 秒"会出来 8.5 秒。
+    这里按实际产出补，而不是乘一个拍脑袋的系数。
+
+    返回 (入选候选, 切片)。目标为 0 时表示不限，直接全选。
+    """
+    from kingclip.restyle import extend_tail, slice_by_rhythm
+
+    usable = [c for c in candidates if c.duration >= MIN_CANDIDATE_SEC]
+    if not usable:
+        return [], []
+
+    chosen = select_best(candidates, max_total=target)
+    if not chosen:
+        # 预算比单段高光还小：宁可超一点也要出片，否则用户什么也拿不到
+        chosen = [max(usable, key=lambda c: (c.quality, -c.span.start))]
+
+    slices = slice_by_rhythm(
+        [c.span for c in chosen], pattern, beats=beats, max_total=target
+    )
+    if target <= 0:
+        return chosen, slices
+
+    for _ in range(max_rounds):
+        produced = sum(s.duration for s in slices)
+        if produced >= target * 0.92:
+            break
+        used = {(str(c.span.video), c.span.start) for c in chosen}
+        rest = [c for c in usable if (str(c.span.video), c.span.start) not in used]
+        if not rest:
+            break
+        # 只补「完整装得下剩余预算」的候选。拿一段 9s 的去补 2s 的空，
+        # 切片会在窗口中间被预算硬截断——宁可少 0.5 秒，也不要把一刀砍断。
+        gap = target - produced
+        fitting = [c for c in rest if c.duration <= gap + 1e-6]
+        if fitting:
+            nxt = max(fitting, key=lambda c: (c.quality, -c.span.start))
+        else:
+            # 没有整段装得下：先停，最后用 extend_tail 把收尾镜头延长到预算。
+            # 多塞一段会多出一个不在拍上的切点（实测踩拍 88% → 62%）。
+            break
+        chosen = sorted(
+            [*chosen, nxt], key=lambda c: (str(c.span.video), c.span.start)
+        )
+        slices = slice_by_rhythm(
+            [c.span for c in chosen], pattern, beats=beats, max_total=target
+        )
+
+    # 收尾补齐：延长最后一刀而不是新增一刀，保住整条时间轴的踩拍
+    slices = extend_tail(slices, target)
+    return chosen, slices

@@ -303,3 +303,62 @@ def test_shape_render_matches_plan_and_keeps_audio(reference, synth_video, tmp_p
     assert meta.duration_sec == pytest.approx(planned, abs=0.8)
     assert meta.has_audio is True
     assert not list((tmp_path / "shape_out").rglob("*.ass")), "字幕应为关闭状态"
+
+
+# ---------- 时长预算（收尾补齐）----------
+
+
+def test_extend_tail_fills_budget_without_extra_cut(synth_video):
+    """收尾补齐：延长最后一刀，而不是新增一刀（新增会多一个不在拍上的切点）。"""
+    from kingclip.restyle import Slice, extend_tail
+
+    video, _truth = synth_video
+    slices = [Slice(video=video, start=2.0, duration=1.5), Slice(video=video, start=4.0, duration=1.0)]
+    out = extend_tail(slices, 3.0)
+
+    assert len(out) == 2, "不应新增切点"
+    assert sum(s.duration for s in out) == pytest.approx(3.0, abs=0.01)
+    assert out[-1].start == 4.0 and out[-1].duration == pytest.approx(1.5)
+
+
+def test_extend_tail_noop_when_no_room_at_source_end(synth_video):
+    """素材已经放到尾端就不硬撑——宁可短一点，也不要黑帧。"""
+    from kingclip.restyle import Slice, extend_tail
+
+    video, _truth = synth_video
+    at_end = [Slice(video=video, start=18.5, duration=1.5)]  # 合成素材 20s
+    out = extend_tail(at_end, 4.0)
+    assert out == at_end
+
+
+def test_extend_tail_noop_when_target_already_met(synth_video):
+    from kingclip.restyle import Slice, extend_tail
+
+    video, _truth = synth_video
+    slices = [Slice(video=video, start=2.0, duration=2.0)]
+    assert extend_tail(slices, 2.0) == slices
+
+
+def test_budget_target_is_reached_on_real_material(synth_video, tmp_path):
+    """目标 5 秒就该出 5 秒，误差不超过 0.3s。"""
+    from kingclip.select import build_candidates, plan_budget, plan_slices
+
+    video, _truth = synth_video
+    cfg = load_pipeline_config()
+    analyzed = analyze(video, cfg, output_dir=tmp_path / "an_budget")
+    candidates = build_candidates(analyzed.meta, analyzed.events)
+    assert candidates
+
+    budget = plan_budget(sum(c.duration for c in candidates), music=5.0)
+    assert budget.target == pytest.approx(5.0)
+
+    _chosen, slices = plan_slices(
+        candidates, pattern=[2.0, 1.0, 0.5, 1.5, 1.0], beats=[], target=budget.target
+    )
+    produced = sum(s.duration for s in slices)
+    assert produced == pytest.approx(5.0, abs=0.3), f"产出 {produced:.2f}s，与目标 5s 相差过大"
+
+
+# ---------- 时长预算（收尾补齐）----------
+
+

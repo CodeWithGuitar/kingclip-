@@ -42,6 +42,8 @@ class StyleProfile:
     source: str
     duration: float
     fps: float
+    # 参考视频的音轨时长。成片长度要跟它走（没有音轨时退回容器时长）。
+    music_sec: float = 0.0
     cut_points: list[float] = field(default_factory=list)
     shot_durations: list[float] = field(default_factory=list)
     bpm: float = 0.0
@@ -60,6 +62,7 @@ class StyleProfile:
         return {
             "source": self.source,
             "duration": round(self.duration, 3),
+            "music_sec": round(self.music_sec, 3),
             "fps": round(self.fps, 3),
             "cut_points": [round(t, 3) for t in self.cut_points],
             "shot_durations": [round(d, 3) for d in self.shot_durations],
@@ -85,6 +88,8 @@ class StyleProfile:
         return cls(
             source=raw.get("source", ""),
             duration=float(raw.get("duration", 0.0)),
+            # 旧样式文件没有 music_sec，退回容器时长（大多数参考视频两者相等）
+            music_sec=float(raw.get("music_sec") or raw.get("duration") or 0.0),
             fps=float(raw.get("fps", 0.0)),
             cut_points=[float(x) for x in raw.get("cut_points", [])],
             shot_durations=[float(x) for x in raw.get("shot_durations", [])],
@@ -260,6 +265,7 @@ def analyze_style(video_path: str | Path, *, sample_fps: float = DEFAULT_SAMPLE_
     return StyleProfile(
         source=str(video),
         duration=round(meta.duration_sec, 3),
+        music_sec=round(meta.audio_duration_sec or meta.duration_sec, 3),
         fps=meta.fps,
         cut_points=cuts,
         shot_durations=durations,

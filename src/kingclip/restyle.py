@@ -319,8 +319,8 @@ def slice_by_rhythm(
             remaining = round(span.end - cursor, 3)
             if remaining < min_shot:
                 break
-            # 太短切不动时（k==1）整段保留，保住动作完整
-            planned = remaining if k == 1 else min(want * scale, remaining)
+            # 太短切不动时（k==1）整段保留，但依然不能突破预算 width
+            planned = min(width, remaining) if k == 1 else min(want * scale, remaining)
             planned = round(max(planned, min_shot), 3)
             take = planned
 
@@ -345,6 +345,36 @@ def slice_by_rhythm(
                 break
 
     return slices
+
+
+def extend_tail(slices: list[Slice], target: float, *, max_extra: float = 2.5) -> list[Slice]:
+    """把最后一刀延长到预算，而不是新增一刀。
+
+    为什么要这样做：为了凑够目标时长而多塞一段画面，必然多出一个切点，
+    而这个切点不在任何节拍上（实测踩拍率 88% → 62%）。
+    音乐会以节拍整数倍收尾，所以**延长收尾镜头**既补齐时长，又保住整条时间轴的对齐。
+
+    素材不够长时原样返回，宁可短一点，也不要黑帧。
+    """
+    if not slices or target <= 0:
+        return slices
+    produced = sum(s.duration for s in slices)
+    short = round(target - produced, 3)
+    if short <= 0.02 or short > max_extra:
+        return slices
+
+    last = slices[-1]
+    try:
+        source_len = probe(last.video).duration_sec
+    except Exception:
+        return slices
+    room = round(source_len - last.end, 3)
+    if room < short:
+        return slices
+    return [
+        *slices[:-1],
+        Slice(video=last.video, start=last.start, duration=round(last.duration + short, 3)),
+    ]
 
 
 def beat_alignment(

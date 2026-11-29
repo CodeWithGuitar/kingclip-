@@ -413,7 +413,13 @@ def cmd_restyle(args) -> int:
         snap_durations,
         verify,
     )
-    from kingclip.select import build_candidates, dropped_seconds, select_best
+    from kingclip.select import (
+        build_candidates,
+        dropped_seconds,
+        plan_budget,
+        plan_slices,
+        select_best,
+    )
     from kingclip.style import StyleProfile
 
     profile = StyleProfile.from_json(args.style)
@@ -448,21 +454,33 @@ def cmd_restyle(args) -> int:
                 print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
             fallback_spans.extend(spans)
 
+    beat_arg = () if args.no_snap else profile.beat_times
     dropped = 0.0
+    budget = None
+
     if args.select == "motion":
-        chosen = select_best(candidates, max_total=args.max_total)
-        if not chosen:
-            if candidates:
-                shortest = min(c.duration for c in candidates)
-                print(
-                    f"预算 {args.max_total:.1f}s 装不下任何一段高光（最短 {shortest:.1f}s），"
-                    "请调大 --max-total",
-                    file=sys.stderr,
-                )
-            else:
-                print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+        # 时长 = min(素材容量, 参考音乐, 手动上限)。谁卡住就报谁。
+        budget = plan_budget(
+            sum(c.duration for c in candidates),
+            music=profile.music_sec or profile.duration,
+            user_max=args.max_total,
+        )
+        if budget.target <= 0:
+            print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
             return 2
-        spans = [c.span for c in chosen]
+
+        if args.rhythm == "shape":
+            chosen, slices = plan_slices(
+                candidates, pattern=pattern, beats=beat_arg, target=budget.target
+            )
+        else:
+            chosen = select_best(candidates, max_total=budget.target)
+            slices = slice_by_durations(
+                [c.span for c in chosen], pattern, max_slices=args.max_slices
+            )
+        if not chosen:
+            print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+            return 2
         dropped = dropped_seconds(candidates, chosen)
     else:
         chosen = []
@@ -470,16 +488,11 @@ def cmd_restyle(args) -> int:
         if not spans:
             print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
             return 2
-
-    if args.rhythm == "shape":
-        slices = slice_by_rhythm(
-            spans,
-            pattern,
-            beats=() if args.no_snap else profile.beat_times,
-            max_total=args.max_total,
+        slices = (
+            slice_by_rhythm(spans, pattern, beats=beat_arg, max_total=args.max_total)
+            if args.rhythm == "shape"
+            else slice_by_durations(spans, pattern, max_slices=args.max_slices)
         )
-    else:
-        slices = slice_by_durations(spans, pattern, max_slices=args.max_slices)
 
     if not slices:
         print("切不出任何片段：素材时间太短或预算太小", file=sys.stderr)
@@ -523,13 +536,18 @@ def cmd_restyle(args) -> int:
 
     print()
     print("── 重组结果 ────────────────────────────────────────")
+    if budget is not None:
+        print(f"  时长预算  {budget.target:.1f}s（{budget.label}）")
     if args.select == "motion" and chosen:
         print(f"  候选高光  {len(candidates)} 段 / {sum(c.duration for c in candidates):.1f}s")
         print(
             f"  入选      {len(chosen)} 段 / {sum(c.duration for c in chosen):.1f}s"
             f"（丢弃 {dropped:.1f}s）"
         )
-    print(f"  参考节奏  {len(pattern)} 刀，平均 {ref_mean:.2f}s/刀")
+    if len(pattern) > 1:
+        print(f"  参考节奏  {len(pattern)} 刀，平均 {ref_mean:.2f}s/刀")
+    else:
+        print("  参考节奏  无切点，整段输出（没有节奏信息可迁移）")
     print(f"  成片      {len(slices)} 刀，平均 {got_mean:.2f}s/刀，共 {planned:.2f}s")
     print(f"  输出      {result.output_path}")
     if profile.beat_times:
@@ -639,8 +657,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--post", type=float, default=4.0, help="向后最多保留秒数")
     p.add_argument("--rhythm", choices=["shape", "copy"], default="shape",
                    help="shape=素材定总长、参考只定节奏（默认）；copy=照抄参考的镜头数")
-    p.add_argument("--max-total", type=float, default=60.0,
-                   help="成片总时长上限（秒），0 表示不限，完全由素材决定")
+    p.add_argument("--max-total", type=float, default=0.0,
+                   help="成片总时长上限（秒）。默认 0 = 自动，取「素材容量」与「参考音乐时长」的较小值")
     p.add_argument("--max-slices", type=int, default=0, help="最多切几段（仅 copy 模式）")
     p.add_argument("--keep-tail", action="store_true", help="保留参考视频最后一个镜头")
     p.add_argument("--bgm", choices=["reference", "none"], default="reference",
