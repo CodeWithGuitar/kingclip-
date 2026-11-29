@@ -16,6 +16,7 @@ from pathlib import Path
 
 from kingclip.clip import ClipError, concat_segments, render
 from kingclip.config import load_pipeline_config
+from kingclip.conform import VideoSpec, needs_conform, pick_target
 from kingclip.pipeline import analyze
 from web.bgm import BgmError, mix_bgm
 
@@ -188,11 +189,19 @@ class JobManager:
         ]
         self._update(job, clips=job_clips)
 
-        # 2) 裁剪（分辨率必须一致，否则无法直接拼接）
-        sizes = {result.meta.display_size for _p, result in events_by_video}
-        if len(sizes) > 1:
-            detail = "、".join(f"{w}×{h}" for w, h in sorted(sizes))
-            raise JobError(f"多段视频分辨率不一致（{detail}），暂时无法合并成一个成片")
+        # 2) 裁剪。素材规格不一致时统一到代表规格（缩放+补边，不裁内容）
+        specs = [
+            VideoSpec(width, height, result.meta.fps)
+            for _path, result in events_by_video
+            for width, height in [result.meta.display_size]
+        ]
+        target = pick_target(specs) if needs_conform(specs) else None
+        if target is not None:
+            detail = "、".join(f"{w}×{h}" for w, h in sorted({(s.width, s.height) for s in specs}))
+            self._update(
+                job,
+                message=f"统一规格：{detail} → {target.width}×{target.height}",
+            )
 
         self._update(job, stage="clipping", progress=50.0, message="裁剪精彩片段")
         segments = []
@@ -206,7 +215,7 @@ class JobManager:
             )
             rendered = render(
                 path, result.events, cfg.clip,
-                work_dir / "clips" / path.stem, concat=False,
+                work_dir / "clips" / path.stem, concat=False, target=target,
             )
             segments.extend(s.path for s in rendered.segments)
         if not segments:

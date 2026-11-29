@@ -95,6 +95,37 @@ def test_full_job_without_bgm(client, synth_video):
     assert "attachment" in dl.headers.get("content-disposition", "")
 
 
+def test_mixed_resolution_job_succeeds(client, synth_video, tmp_path):
+    """两台手机录的素材（16:9 + 4:3）应能合成一个成片，而不是报错拒绝。"""
+    import subprocess
+
+    from kingclip.video.probe import probe
+
+    video, _truth = synth_video
+    variant = tmp_path / "four3.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(video),
+         "-vf", "scale=960:720", "-c:a", "copy", str(variant)],
+        check=True, capture_output=True, timeout=180,
+    )
+    assert probe(video).display_size != probe(variant).display_size
+
+    with video.open("rb") as a, variant.open("rb") as b:
+        resp = client.post(
+            "/api/jobs",
+            files=[
+                ("videos", (video.name, a, "video/mp4")),
+                ("videos", (variant.name, b, "video/mp4")),
+            ],
+        )
+    assert resp.status_code == 202, resp.text
+
+    final = wait_done(client, resp.json()["id"])
+    assert final["status"] == "done", final.get("error")
+    assert final["has_output"] is True
+    assert final["clip_count"] >= 2  # 两段素材都要有片段
+
+
 def test_job_with_bgm_extracted_from_reference(client, synth_video):
     """用同一段合成视频当参考素材：它自带静音 AAC 音轨，正好验证抽轨+混音链路。"""
     video, _truth = synth_video

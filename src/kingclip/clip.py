@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kingclip.config import ClipConfig
+from kingclip.conform import VideoSpec, fit_filter
 from kingclip.detect.dedupe import Event
 from kingclip.subtitle import build_ass, event_title_entries
 from kingclip.video.probe import VideoMeta, probe
@@ -214,9 +215,11 @@ def cut_segment(
     out_path: Path,
     config: ClipConfig,
     size: tuple[int, int] | None = None,
+    target: VideoSpec | None = None,
 ) -> Path:
     """裁剪单个片段。重新编码以保证切点精确、且各片段参数一致（便于无损拼接）。
 
+    target 不为空时，在同一次编码里完成规格归一（缩放 + 补边），避免二次转码。
     字幕通过独立的 .ass 文件挂载：FFmpeg 在 cwd 下按文件名查找，
     从而绕开 Windows 盘符在 filter 参数里的转义地狱。
     """
@@ -224,11 +227,17 @@ def cut_segment(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     video_abs = str(Path(video).resolve())
 
-    filter_args: list[str] = []
+    filters: list[str] = []
     work_dir: Path | None = None
+
+    final_size = size
+    if target is not None:
+        filters.append(fit_filter(target))
+        final_size = (target.width, target.height)
+
     subtitle_cfg = config.subtitle
     if subtitle_cfg.enabled and plan.label:
-        width, height = size or probe(video_abs).display_size
+        width, height = final_size or probe(video_abs).display_size
         entries = event_title_entries(
             plan.label,
             start=subtitle_cfg.start,
@@ -249,8 +258,10 @@ def cut_segment(
                 ),
                 encoding="utf-8",
             )
-            filter_args = ["-vf", f"ass={ass_path.name}"]
+            filters.append(f"ass={ass_path.name}")
             work_dir = out_path.parent
+
+    filter_args: list[str] = ["-vf", ",".join(filters)] if filters else []
 
     rate_args: list[str] = []
     if config.max_bitrate.strip():
@@ -329,6 +340,7 @@ def render(
     out_dir: str | Path,
     *,
     concat: bool = True,
+    target: VideoSpec | None = None,
 ) -> ClipResult:
     """规划 → 裁剪 → 拼接 → 校验，返回完整结果。"""
     meta: VideoMeta = probe(Path(video))
@@ -342,7 +354,9 @@ def render(
     results: list[SegmentResult] = []
     for idx, plan in enumerate(plans):
         name = f"seg_{idx:03d}_{plan.event_type}_{int(plan.start):04d}s.mp4"
-        path = cut_segment(video, plan, seg_dir / name, config, size=meta.display_size)
+        path = cut_segment(
+            video, plan, seg_dir / name, config, size=meta.display_size, target=target
+        )
         seg_meta = probe(path)
         results.append(
             SegmentResult(

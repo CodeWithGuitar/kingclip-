@@ -189,3 +189,92 @@ def test_subtitle_can_be_disabled(detected, tmp_path_factory):
     result = render(video, target, cfg, out, concat=False)
     segment = result.segments[0]
     assert not segment.path.with_suffix(".ass").exists()
+
+
+# ---------- 多规格归一 ----------
+
+
+def _make_variant(src: Path, out: Path, size: str) -> Path:
+    """按指定尺寸生成一份不同规格的副本（模拟另一台手机的录屏）。"""
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src),
+         "-vf", f"scale={size}", "-c:a", "copy", str(out)],
+        check=True, capture_output=True, timeout=180,
+    )
+    return out
+
+
+def test_pick_target_for_mixed_inputs(detected, tmp_path_factory):
+    video, _events, _ = detected
+    tmp = tmp_path_factory.mktemp("variant")
+    variant = _make_variant(video, tmp / "four3.mp4", "960:720")  # 4:3
+
+    from kingclip.conform import VideoSpec, pick_target
+    from kingclip.video.probe import probe
+
+    a = probe(video)
+    b = probe(variant)
+    assert a.display_size != b.display_size
+
+    specs = [VideoSpec(*a.display_size, a.fps), VideoSpec(*b.display_size, b.fps)]
+    target = pick_target(specs)
+    # 数量并列时取面积大的，避免把大画面缩小
+    assert target.width * target.height == max(s.width * s.height for s in specs)
+
+
+def test_mixed_specs_are_conformed_and_concatenated(detected, tmp_path_factory):
+    video, events, _ = detected
+    tmp = tmp_path_factory.mktemp("conform")
+    variant = _make_variant(video, tmp / "four3.mp4", "960:720")
+
+    from kingclip.conform import VideoSpec, pick_target
+    from kingclip.video.probe import probe
+
+    target = pick_target(
+        [
+            VideoSpec(*probe(video).display_size, probe(video).fps),
+            VideoSpec(*probe(variant).display_size, probe(variant).fps),
+        ]
+    )
+    cfg = ClipConfig(default_pre=1.0, default_post=1.5, preset="ultrafast", crf=30,
+                     subtitle=SubtitleConfig(enabled=False))
+
+    segments = []
+    for idx, source in enumerate((video, variant)):
+        result = render(source, events[:1], cfg, tmp / f"out{idx}", concat=False, target=target)
+        segments.append(result.segments[0])
+
+    for segment in segments:
+        meta = probe(segment.path)
+        assert meta.display_size == (target.width, target.height), (
+            f"{segment.path.name} 未被归一：{meta.display_size} != {target}")
+
+    from kingclip.clip import concat_segments
+
+    merged = concat_segments([s.path for s in segments], tmp / "merged.mp4")
+    assert probe(merged).display_size == (target.width, target.height)
+
+
+def test_conform_pads_instead_of_cropping(detected, tmp_path_factory):
+    """4:3 素材转 16:9 必须补黑边，不能裁掉画面（裁切会切掉小地图和技能栏）。"""
+    video, events, _ = detected
+    tmp = tmp_path_factory.mktemp("letterbox")
+    variant = _make_variant(video, tmp / "four3.mp4", "960:720")
+
+    from kingclip.conform import VideoSpec
+
+    target = VideoSpec(1280, 720, 30.0)
+    cfg = ClipConfig(default_pre=1.0, default_post=1.5, preset="ultrafast", crf=30,
+                     subtitle=SubtitleConfig(enabled=False))
+    result = render(variant, events[:1], cfg, tmp / "out", concat=False, target=target)
+    segment = result.segments[0]
+
+    frame = _grab_frame(segment.path, 1.0, tmp / "letterbox.png")
+    from kingclip.imaging.roi import imread_unicode
+
+    image = imread_unicode(frame)
+    assert image is not None
+    left_bar = image[360, 20].mean()
+    center = image[360, 640].mean()
+    assert left_bar < 30, f"左侧未补黑边（亮度 {left_bar:.0f}），可能被裁切了"
+    assert center > left_bar + 10, "画面中心应有内容"
