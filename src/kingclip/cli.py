@@ -478,6 +478,105 @@ def _score_marks(args, meta, video: str, quiet: bool = False):
     return scan.marks  # type: ignore[return-value]
 
 
+def _kill_moments(args, meta, video: str):
+    """取个人击杀时刻：优先读缓存，否则扫描并缓存。"""
+    from kingclip.kill_counter import (
+        KillCounterError,
+        load_moments,
+        scan_kill_counter,
+    )
+
+    cache = (
+        Path(args.kills_file)
+        if args.kills_file
+        else Path("out/kills") / f"{Path(video).stem}.kills.json"
+    )
+    if cache.exists():
+        try:
+            moments = load_moments(cache)
+            print(f"  击杀计数  复用 {cache}（{len(moments)} 次）")
+            return moments
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"  击杀计数缓存读不了，改为重新扫描：{exc}", file=sys.stderr)
+
+    try:
+        scan = scan_kill_counter(
+            meta, fps=args.kills_fps, max_frames=args.kills_max_frames
+        )
+    except KillCounterError as exc:
+        print(f"  击杀计数扫描失败：{exc}", file=sys.stderr)
+        return None
+
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps(scan.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"  击杀计数  {scan.frames} 帧 / 读取率 {scan.read_ratio:.1%} / "
+          f"{len(scan.moments)} 次（已缓存 {cache}）")
+    return scan.moments
+
+
+def cmd_kills(args) -> int:
+    """扫描右上角小剑旁的个人击杀计数，导出每次 +1 的时刻。"""
+    from kingclip.kill_counter import (
+        KillCounterError,
+        KillRect,
+        scan_kill_counter,
+    )
+
+    meta = probe(args.video)
+    rect = None
+    if args.rect:
+        parts = args.rect.split(",")
+        if len(parts) != 4:
+            print("--rect 需要 4 个逗号分隔的数字（归一化坐标）", file=sys.stderr)
+            return 2
+        try:
+            rect = KillRect(*(float(v) for v in parts))
+        except ValueError:
+            print("--rect 里有非数字，请检查", file=sys.stderr)
+            return 2
+
+    try:
+        scan = scan_kill_counter(
+            meta,
+            fps=args.fps,
+            rect=rect,
+            max_frames=args.max_frames,
+            min_read_ratio=args.min_read_ratio,
+        )
+    except KillCounterError as exc:
+        print(f"击杀计数扫描失败: {exc}", file=sys.stderr)
+        return 2
+
+    if not args.json:
+        print()
+        print("── 个人击杀计数锚点 ────────────────────────────────")
+        print(f"  视频      {meta.duration_sec:.1f}s  {meta.width}×{meta.height}")
+        r = scan.rect
+        print(f"  计数区域  x {r.x:.4f}  y {r.y:.4f}  w {r.w:.4f}  h {r.h:.4f}")
+        print(f"  扫描      {scan.frames} 帧 @{args.fps:g}fps，读到 {scan.reads} 帧"
+              f"（{scan.read_ratio:.1%}）")
+        print(f"  击杀      {len(scan.moments)} 次，计数 {scan.moments[0].count}"
+              f" → {scan.moments[-1].count}")
+        shown = ", ".join(f"{m.timestamp:.2f}s" for m in scan.moments[:12])
+        print(f"  时刻      {shown}{' …' if len(scan.moments) > 12 else ''}")
+        print("  说明      读的是小剑旁的击杀数（不是顶部 N vs M 比分）")
+
+    if args.save:
+        path = Path(args.save)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(scan.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if not args.json:
+            print(f"  已保存    {path}")
+
+    if args.json:
+        print(json.dumps(scan.as_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_score_eval(args) -> int:
     """对比两份比分击杀表，输出时间戳误差。
 
@@ -580,9 +679,9 @@ def cmd_restyle(args) -> int:
     fallback_spans = []
     anchor_notes: list[str] = []
     for video in args.videos:
-        if args.anchors == "score":
+        if args.anchors in ("score", "kills"):
             # 纯观战素材没有播报，跑全片 OCR 只会得到 0 事件还白等几分钟；
-            # 这里只取元数据，锚点全部来自比分。
+            # 这里只取元数据，锚点全部来自数字计数。
             meta = probe(video)
             events = []
             note = "播报（未扫描，纯观战）"
@@ -612,7 +711,30 @@ def cmd_restyle(args) -> int:
                 merged = merge_anchors(events, marks)
                 note = f"播报 {len(events)} + 比分 {len(marks)} → {len(merged)} 个锚点"
                 events = merged
+        # 用户指定的主锚点：个人击杀计数（小剑旁数字）每次 +1 就是一次击杀，
+        # 直接以该时刻为中心向左右各取固定时长，不再走运动窗口/评分筛选。
+        kill_spans: list = []
+        if args.anchors == "kills":
+            from kingclip.kill_counter import moments_to_events
+            from kingclip.restyle import SourceSpan
+
+            moments = _kill_moments(args, meta, video)
+            if moments is None:
+                print("强制个人击杀计数锚点失败，不静默降级", file=sys.stderr)
+                return 2
+            events = moments_to_events(moments)
+            note = f"个人击杀计数（{len(moments)} 次，左{args.kill_pre}s/右{args.kill_post}s）"
+            target_path = Path(video)
+            for moment in moments:
+                start = max(0.0, round(moment.timestamp - args.kill_pre, 3))
+                end = round(moment.timestamp + args.kill_post, 3)
+                kill_spans.append(SourceSpan(target_path, start, end))
         anchor_notes.append(f"{Path(video).name}: {note}")
+
+        if args.anchors == "kills":
+            # 左右定长窗口直接用，不经过候选评分（用户要的就是锚点定位置、固定左右时长）
+            fallback_spans.extend(kill_spans)
+            continue
 
         if args.select == "motion":
             found = build_candidates(
@@ -633,8 +755,23 @@ def cmd_restyle(args) -> int:
     beat_arg = () if args.no_snap else profile.beat_times
     dropped = 0.0
     budget = None
+    chosen: list = []
+    direct_slices: list = []
 
-    if args.select == "motion":
+    if args.anchors == "kills":
+        # 用户要的就是「以击杀数 +1 为锚点，左右各取固定时长」，
+        # 不再按参考节奏切碎、不做预算筛选，每个锚点一段，直接拼接。
+        from kingclip.restyle import Slice
+
+        for span in fallback_spans:
+            direct_slices.append(
+                Slice(video=span.video, start=span.start, duration=span.end - span.start)
+            )
+        direct_slices.sort(key=lambda s: (str(s.video), s.start))
+
+    if args.anchors == "kills":
+        slices = direct_slices
+    elif args.select == "motion" and args.anchors != "kills":
         # 时长 = min(素材容量, 参考音乐, 手动上限)。谁卡住就报谁。
         budget = plan_budget(
             sum(c.duration for c in candidates),
@@ -727,13 +864,17 @@ def cmd_restyle(args) -> int:
             f"  入选      {len(chosen)} 段 / {sum(c.duration for c in chosen):.1f}s"
             f"（丢弃 {dropped:.1f}s）"
         )
-    if len(pattern) > 1:
+    if args.anchors == "kills":
+        print(f"  左右时长  左 {args.kill_pre:.1f}s / 右 {args.kill_post:.1f}s，"
+              f"每段 {args.kill_pre + args.kill_post:.1f}s")
+        print("  说明      每个击杀数 +1 一段，不按参考节奏切碎")
+    elif len(pattern) > 1:
         print(f"  参考节奏  {len(pattern)} 刀，平均 {ref_mean:.2f}s/刀")
     else:
         print("  参考节奏  无切点，整段输出（没有节奏信息可迁移）")
     print(f"  成片      {len(slices)} 刀，平均 {got_mean:.2f}s/刀，共 {planned:.2f}s")
     print(f"  输出      {result.output_path}")
-    if profile.beat_times:
+    if profile.beat_times and args.anchors != "kills":
         print(f"  卡点      实测切点踩拍 {alignment:.0%}（参考自身 {profile.beat_aligned_ratio:.0%}）")
     print(f"  背景音乐  {'参考视频原声' if bgm_path else '无（仅游戏原声）'}")
     if args.slow_copy:
@@ -841,6 +982,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_score)
 
     p = sub.add_parser(
+        "kills", help="扫描右上角小剑旁的个人击杀计数，导出每次 +1 的时刻"
+    )
+    p.add_argument("video")
+    p.add_argument("--fps", type=float, default=2.0, help="扫描帧率（默认 2.0）")
+    p.add_argument("--max-frames", type=int, default=0, help="最多扫几帧，0=全片")
+    p.add_argument("--rect", help="手动指定计数区域 x,y,w,h（归一化，逗号分隔）")
+    p.add_argument("--min-read-ratio", type=float, default=0.5,
+                   help="读取率低于此值判定失败（默认 0.5）")
+    p.add_argument("--save", help="把结果存成 JSON，供 restyle --kills-file 复用")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.set_defaults(func=cmd_kills)
+
+    p = sub.add_parser(
         "score-eval", help="对比两份比分击杀表，算时间戳误差（独立方法交叉验证）"
     )
     p.add_argument("--pred", required=True, help="被测结果 JSON（kingclip score --save）")
@@ -875,10 +1029,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bgm-volume", type=float, default=0.60, help="BGM 音量 0~2")
     p.add_argument("--game-volume", type=float, default=0.35, help="游戏原声音量 0~2")
     p.add_argument("--no-snap", action="store_true", help="不把切点吸附到节拍")
-    p.add_argument("--anchors", choices=["auto", "broadcast", "score", "both"],
+    p.add_argument("--anchors", choices=["auto", "broadcast", "score", "both", "kills"],
                    default="auto",
                    help="高光锚点来源：auto=播报够用就用播报、长片缺播报才补比分（默认）；"
-                        "broadcast=只用播报；score=只认比分；both=两者合并去重")
+                        "broadcast=只用播报；score=只认团队比分；both=两者合并；"
+                        "kills=个人击杀计数（小剑旁数字），以每次+1为锚点左右定长截取")
+    p.add_argument("--kill-pre", type=float, default=3.0,
+                   help="kills 模式：锚点向左取多少秒（默认 3.0）")
+    p.add_argument("--kill-post", type=float, default=2.0,
+                   help="kills 模式：锚点向右取多少秒（默认 2.0）")
+    p.add_argument("--kills-file", help="个人击杀计数 JSON（kingclip kills --save 产出），跳过全片扫描")
+    p.add_argument("--kills-fps", type=float, default=2.0, help="击杀计数扫描帧率（默认 2.0）")
+    p.add_argument("--kills-max-frames", type=int, default=0,
+                   help="击杀计数扫描最多几帧，0=全片")
     p.add_argument("--score-file", help="比分击杀 JSON（kingclip score --save 产出），跳过全片扫描")
     p.add_argument("--score-fps", type=float, default=2.0, help="比分扫描帧率（默认 2.0）")
     p.add_argument("--score-max-frames", type=int, default=0,

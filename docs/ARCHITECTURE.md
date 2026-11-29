@@ -61,6 +61,7 @@ src/kingclip/
 ├─ screen_filter.py   复活/观战界面检测（灰度 + 量化颜色数双阈值）
 ├─ motion.py          运动强度曲线 + 锚点扩窗 + 窗口内部收边（保住锚点）
 ├─ scoreboard.py      观战/回放比分锚点：扫描 N vs M → KillMark → Event
+├─ kill_counter.py    个人击杀计数锚点：小剑旁数字 +1 检测（主锚点）
 ├─ score_eval.py      比分锚点时间戳误差（一对一匹配 + 误差分布，纯函数）
 ├─ audio.py           音轨提取与混音（CLI 与 Web 共用）
 └─ testing/

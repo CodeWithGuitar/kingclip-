@@ -6,7 +6,7 @@
 
 | 项 | 现状 |
 | --- | --- |
-| 自动化测试 | **386 项全绿**，`ruff` 零告警 |
+| 自动化测试 | **401 项全绿**，`ruff` 零告警 |
 | 能做什么 | 录屏 → 识别一血/连杀/团灭（POV）或读顶部比分（观战）→ 按参考节奏裁剪拼接 → 混 BGM → 预览导出 |
 | 性能 | 1080p 下约 4~5× 实时（10 分钟录屏约 2 分钟出片），峰值内存 <200MB，纯 CPU |
 | 准确率 | 3 段真实素材 / 6 个事件上 P=R=F1=1.0，但**样本量不足，不作为产品结论**，见 docs/TEST_REPORT.md |
@@ -151,7 +151,27 @@ python -m uvicorn web.app:app --host 127.0.0.1 --port 8000
 - 多段视频规格不一致时自动统一（缩放+补黑边，不裁画面），但画幅差异越大黑边越宽
 - 成片保存在 `web_runs/jobs/` 下，不会自动清理
 
-## 观战 / 回放素材：比分锚点
+## 个人击杀计数锚点（推荐，2026-11-29 新增）
+
+**这才是"击杀数"**：右上角 `⚔ N / ☠ N / ✋ N` 里小剑旁边的数字，
+每次自己击杀 +1。它和顶部 `N vs M` 团队比分是两回事（后者两侧都会涨）。
+
+```bash
+# 1. 扫描个人击杀计数，导出每次 +1 的时刻
+python -m kingclip kills data/match.mp4 --save out/kills/match.kills.json
+
+# 2. 以每个时刻为锚点，向左 3s / 向右 2s 各截一段，直接拼接
+python -m kingclip restyle data/match.mp4 --style out/style/ref.style.json \
+  --anchors kills --kills-file out/kills/match.kills.json \
+  --kill-pre 3 --kill-post 2
+```
+
+`kills` 模式**不按参考节奏切碎、不做候选评分**：几个击杀就出几段，
+每段长度 = `kill-pre + kill-post`。真实 12 分钟素材实测读到 8 次击杀（0→8），
+读取率 99.9%，8 段锚点帧目视全是战斗画面。ROI 按 1920×1080 标定，
+换画幅用 `--rect` 指定。
+
+## 观战 / 回放素材：比分锚点（旧，仍保留）
 
 POV 录屏靠击杀播报（「二连击破」「团灭」）定位高光。但**观战和回放视角不显示播报**：
 实测一段 12 分钟观战录像用 `analyze` 只检出 2 段（9.8 秒），等于失效。
@@ -325,7 +345,7 @@ out/<视频名>/
 ## 测试
 
 ```bash
-python -m pytest -q                 # 全部 386 项
+python -m pytest -q                 # 全部 401 项
 python -m pytest -m "not slow" -q   # 跳过需要真实 OCR 的集成测试
 ruff check src tests
 ```

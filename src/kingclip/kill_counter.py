@@ -1,0 +1,226 @@
+"""个人击杀计数锚点：读右上角小剑旁边的数字。
+
+和 scoreboard 的区别（很重要）
+------------------------------
+- `scoreboard.py` 读顶部 `N vs M` **团队比分**，两侧都会涨；
+- 本模块读 HUD 里 `⚔ N / ☠ N / ✋ N` 那一排的**第一个数字**（小剑旁的击杀数），
+  只属于当前玩家/当前视角，每次自己击杀 +1。
+
+用户明确要的是后者：以这个数字的变化时刻为锚点，向左/右各截一段时长。
+之前误把团队比分差当"击杀数"去做评分权重，那是两回事。
+
+ROI 定位（1920x1080 实测，2026-11-29）
+-------------------------------------
+整排刻度：小剑 x1425~1450、击杀数 x1448~1486、骷髅 x1490~1520。
+数字只有约 38x42 像素，必须放大 10 倍再 OCR；`use_det=False` 把小块当一行识别，
+实测 9/9 读对、置信度 0.98~1.0。换成检测层反而会被剑形图标干扰。
+
+限制
+----
+- 只知道"自己杀了人"，不知道杀的是谁、是不是连杀；
+- 数字从 9 变 10 会变两位，OCR 仍可读，但要做单调性约束防止误读；
+- 观战面板/回放遮住 HUD 时会漏读，靠单调性 + 峰值去抖过滤。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from kingclip.config import OcrConfig
+from kingclip.detect.dedupe import Event
+from kingclip.ocr.engine import RapidOcrEngine
+from kingclip.video.probe import VideoMeta
+from kingclip.video.sampler import iter_frames
+
+# 小剑右边那个击杀数（归一化到 1920x1080）
+DEFAULT_KILL_RECT = (1448 / 1920, 128 / 1080, 38 / 1920, 42 / 1080)
+UPSCALE = 10
+MAX_JUMP = 3  # 一次最多连续 +3（团战里三杀），超过判误读
+
+
+class KillCounterError(RuntimeError):
+    """击杀计数读不出来或整段没有变化。"""
+
+
+@dataclass(frozen=True)
+class KillRect:
+    x: float
+    y: float
+    w: float
+    h: float
+
+    def crop(self, image: np.ndarray) -> np.ndarray:
+        height, width = image.shape[:2]
+        x1 = max(0, int(width * self.x))
+        y1 = max(0, int(height * self.y))
+        x2 = min(width, int(width * (self.x + self.w)))
+        y2 = min(height, int(height * (self.y + self.h)))
+        return image[y1:y2, x1:x2]
+
+
+@dataclass(frozen=True)
+class KillMoment:
+    """一次个人击杀。时间精度受采样帧率限制（2fps ≈ ±0.25s）。"""
+
+    timestamp: float
+    count: int
+
+    def as_dict(self) -> dict:
+        return {"timestamp": round(self.timestamp, 2), "count": self.count}
+
+
+@dataclass(frozen=True)
+class KillCounterScan:
+    rect: KillRect
+    moments: list[KillMoment]
+    frames: int
+    reads: int
+
+    @property
+    def read_ratio(self) -> float:
+        return round(self.reads / self.frames, 3) if self.frames else 0.0
+
+    def as_dict(self) -> dict:
+        return {
+            "rect": {"x": round(self.rect.x, 5), "y": round(self.rect.y, 5),
+                     "w": round(self.rect.w, 5), "h": round(self.rect.h, 5)},
+            "frames": self.frames,
+            "reads": self.reads,
+            "read_ratio": self.read_ratio,
+            "kill_count": len(self.moments),
+            "kills": [m.as_dict() for m in self.moments],
+        }
+
+
+def parse_kill_count(text: str) -> int | None:
+    """从 OCR 文本里取击杀数。纯函数。只接受 1~2 位数字。"""
+    if not text:
+        return None
+    cleaned = re.sub(r"\s+", "", text)
+    match = re.search(r"\d{1,2}", cleaned)
+    return int(match.group()) if match else None
+
+
+def read_kill_count(
+    engine: RapidOcrEngine, image: np.ndarray, rect: KillRect
+) -> int | None:
+    """读一帧的击杀数。数字太小，必须放大后再交给 OCR。"""
+    crop = rect.crop(image)
+    if crop.size == 0:
+        return None
+    big = cv2.resize(crop, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
+    result = engine.recognize(big)
+    for item in result.items:
+        value = parse_kill_count(item.text)
+        if value is not None:
+            return value
+    return None
+
+
+def diff_counts(
+    readings: list[tuple[float, int | None]],
+    *,
+    max_jump: int = MAX_JUMP,
+) -> list[KillMoment]:
+    """从 `(时间戳, 击杀数或 None)` 序列里提取递增时刻。纯函数。
+
+    单调性约束：击杀数只增不减；回退（回放拖动/误读）重置基线但不回退峰值。
+    一帧里涨多个人头时按时间均匀铺开，避免几个击杀挤在同一秒。
+    """
+    moments: list[KillMoment] = []
+    prev: tuple[int, float] | None = None
+    peak: int | None = None
+    for ts, value in readings:
+        if value is None:
+            continue
+        if prev is None:
+            prev, peak = (value, ts), value
+            continue
+        assert peak is not None
+        if value < peak:
+            prev = (value, ts)
+            continue
+        delta = value - peak
+        if delta == 0:
+            prev = (value, ts)
+            continue
+        if delta > max_jump:
+            prev = (value, ts)  # 误读，峰值不动
+            continue
+        prev_t = prev[1]
+        for k in range(delta):
+            t = prev_t + (ts - prev_t) * (k + 1) / delta
+            moments.append(KillMoment(round(t, 2), value))
+        peak = value
+        prev = (value, ts)
+    return moments
+
+
+def scan_kill_counter(
+    meta: VideoMeta,
+    *,
+    fps: float = 2.0,
+    rect: KillRect | None = None,
+    engine: RapidOcrEngine | None = None,
+    max_frames: int = 0,
+    min_read_ratio: float = 0.5,
+) -> KillCounterScan:
+    """扫描整段视频，从击杀计数变化得到击杀时刻。"""
+    ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
+    ocr.warmup()
+    box = rect or KillRect(*DEFAULT_KILL_RECT)
+    frames = 0
+    reads = 0
+
+    def readings():
+        nonlocal frames, reads
+        for frame in iter_frames(meta, fps=fps, max_frames=max_frames):
+            frames += 1
+            value = read_kill_count(ocr, frame.image, box)
+            if value is not None:
+                reads += 1
+            yield frame.timestamp, value
+
+    moments = diff_counts(list(readings()))
+    if frames and reads / frames < min_read_ratio:
+        raise KillCounterError(
+            f"击杀计数读取率只有 {reads / frames:.0%}（{reads}/{frames}），"
+            "可能不是该 HUD 布局，或计数被面板遮挡。用 --rect 手动指定。"
+        )
+    if not moments:
+        raise KillCounterError(
+            f"从头到尾击杀数没有变化（读取率 {reads}/{frames}），"
+            "这段素材可能没有击杀。"
+        )
+    return KillCounterScan(rect=box, moments=moments, frames=frames, reads=reads)
+
+
+def moments_to_events(moments: list[KillMoment]) -> list[Event]:
+    """转成统一 Event，让下游选段/预算无需改动。"""
+    return [
+        Event(
+            timestamp=m.timestamp,
+            event_type="kill",
+            label="击杀",
+            tier=1,
+            confidence=0.95,
+            raw_text=f"K{m.count}",
+            frame_index=int(m.timestamp * 30),
+        )
+        for m in moments
+    ]
+
+
+def load_moments(path: str | Path) -> list[KillMoment]:
+    """从 `kingclip kills --save` 的 JSON 读回击杀时刻。"""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [
+        KillMoment(float(m["timestamp"]), int(m["count"]))
+        for m in raw.get("kills", [])
+    ]
