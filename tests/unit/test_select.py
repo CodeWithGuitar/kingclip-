@@ -272,24 +272,40 @@ def test_kill_count_dominates_score():
     assert scored[1].quality > scored[0].quality
 
 
+def test_density_breaks_tie_between_same_kill_count():
+    """同样 2 杀，2.7s 窗口必须胜过 14s 窗口。"""
+    # 动作量相同，只比密度；否则大动作量会盖过密度项，测不到本项作用
+    long_win = [cand(0, 14.0, peak=50, mean=30, kills=2)]
+    short_win = [cand(20, 2.7, peak=50, mean=30, kills=2)]
+    scored = score_candidates(long_win + short_win)
+    assert scored[1].quality > scored[0].quality
+
+
+def test_kill_total_still_matters_over_density():
+    """3 杀 / 9s 仍应胜过 2 杀 / 2s：总量是主项，密度不能翻盘。"""
+    many = [cand(0, 9.0, peak=1, mean=1, kills=3)]
+    dense = [cand(20, 2.0, peak=1, mean=1, kills=2)]
+    scored = score_candidates(many + dense)
+    assert scored[0].quality > scored[1].quality
+
+
 def test_score_candidates_serializes_kill_count():
     scored = score_candidates([cand(0, 3.0, kills=3)])
     assert scored[0].as_dict()["kill_count"] == 3
 
 
-def test_select_best_balances_across_timeline():
-    """后段候选分数全高时，前段也必须至少入选一个。"""
+def test_select_best_is_purely_kill_driven():
+    """击杀数绝对优先：低击杀的前段不保底，预算全给高击杀窗口。"""
     cands = [
-        cand(0, 2.0, peak=1, mean=1, tier=1, kills=1),   # 前段
+        cand(0, 2.0, peak=1, mean=1, tier=1, kills=1),
         cand(3, 2.0, peak=1, mean=1, tier=1, kills=1),
         cand(20, 2.0, peak=100, mean=100, tier=5, kills=5),
         cand(23, 2.0, peak=100, mean=100, tier=5, kills=5),
         cand(26, 2.0, peak=100, mean=100, tier=5, kills=5),
-        cand(29, 2.0, peak=100, mean=100, tier=5, kills=5),
     ]
     chosen = select_best(cands, max_total=6.5)
-    assert any(c.span.start < 10 for c in chosen), "前半段被整段丢弃了"
-    assert len(chosen) >= 3
+    assert all(c.kill_count >= 5 for c in chosen)
+    assert all(c.span.start >= 20 for c in chosen)
 
 
 def test_select_best_small_budget_falls_back_to_quality():

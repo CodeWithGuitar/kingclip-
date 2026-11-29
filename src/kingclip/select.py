@@ -33,14 +33,14 @@ from kingclip.motion import expand_around_anchors, motion_curve
 from kingclip.restyle import SourceSpan
 from kingclip.screen_filter import scan_death_frames
 
-# 权重（2026-11-29 重做）。旧版是 0.45 峰值 + 0.35 平均动作 + 0.20 档次，
-# 但比分锚点下 tier 恒为 1，档次项形同虚设，评分退化成"谁动作大谁上"——
-# 实测把前半场 5 个真实团战全淘汰，成片只来自后半段。
-# 新权重让"这一波杀了几个人"成为主信号，动作量退为辅助：
-KILL_WEIGHT = 0.50   # 窗口内击杀数（归一化后）
-PEAK_WEIGHT = 0.20   # 动作峰值
-MEAN_WEIGHT = 0.15   # 平均动作量
-TIER_WEIGHT = 0.15   # 事件档次（播报素材仍有区分度）
+# 权重（2026-11-29 二次调整，用户明确"按击杀数选取为主"）。
+# 第一版 0.50 击杀数暴露的问题：同样 2 杀，14s 窗口和 2.7s 窗口拿一样的分，
+# 长窗口会吃掉预算却只有同样的人头。所以把击杀数拆成"总量 + 密度"两项：
+KILL_WEIGHT = 0.55      # 窗口内击杀数（主项，压过密度）
+DENSITY_WEIGHT = 0.20   # 击杀密度 = 击杀数/时长（同样人头下选更短的，只做次级排序）
+PEAK_WEIGHT = 0.10      # 动作峰值（辅助：区分同样密度的精彩程度）
+MEAN_WEIGHT = 0.10      # 平均动作量
+TIER_WEIGHT = 0.05      # 事件档次（播报素材仍有区分度；比分锚点恒为 1）
 
 # 均衡取样：把素材按时间切成若干桶，每桶至少选 N 个，
 # 防止某一桶整体分数偏高就把整段素材占满。
@@ -99,12 +99,26 @@ def score_candidates(candidates: list[Candidate]) -> list[Candidate]:
     peaks = _normalize([c.peak for c in candidates])
     means = _normalize([c.mean for c in candidates])
     tiers = _normalize([float(c.tier) for c in candidates])
-    # 击杀数是已归一化的 0~1 分数，直接除以最大击杀数即可
+    # 击杀数按比例缩放；密度 = 每秒击杀数，再归一化。
+    # 密度让"2 杀 / 2.7s"胜过"2 杀 / 14s"，避免长窗口吃掉预算。
     max_kills = max(c.kill_count for c in candidates)
     kills = [c.kill_count / max_kills if max_kills > 0 else 0.5 for c in candidates]
+    densities = [c.kill_count / max(c.duration, 0.001) for c in candidates]
+    # 按最大值缩放（不是 min-max）：min-max 在只有两个候选时会把低密度压到 0，
+    # 让密度项反客为主；比例缩放保留真实相对关系。
+    max_density = max(densities) if densities else 0.0
+    density_n = [d / max_density if max_density > 0 else 0.5 for d in densities]
     scored: list[Candidate] = []
-    for cand, k, p, m, t in zip(candidates, kills, peaks, means, tiers, strict=True):
-        quality = KILL_WEIGHT * k + PEAK_WEIGHT * p + MEAN_WEIGHT * m + TIER_WEIGHT * t
+    for cand, k, d, p, m, t in zip(
+        candidates, kills, density_n, peaks, means, tiers, strict=True
+    ):
+        quality = (
+            KILL_WEIGHT * k
+            + DENSITY_WEIGHT * d
+            + PEAK_WEIGHT * p
+            + MEAN_WEIGHT * m
+            + TIER_WEIGHT * t
+        )
         scored.append(replace(cand, quality=round(quality, 4)))
     return scored
 
@@ -207,23 +221,9 @@ def select_best(
         chosen.append(cand)
         total += cand.duration
 
-    # 第一轮：每个时间桶先保底取一个，避免"后段分数整体高就把前半场全丢"。
-    # 只有预算足够时才做保底；预算连桶数都不够时退回纯质量排序。
-    if max_total <= 0 or max_total >= sum(
-        min(c.duration for c in group)
-        for group in _time_buckets(usable)
-        if group
-    ):
-        for group in _time_buckets(usable):
-            picked = 0
-            for cand in group:  # group 已按质量降序
-                if picked >= BALANCE_MIN_PER_BUCKET:
-                    break
-                if fits(cand):
-                    add(cand)
-                    picked += 1
-
-    # 第二轮：剩余预算按质量从高到低补齐
+    # 2026-11-29 用户明确"击杀数绝对优先"：完全按质量排序取，
+    # 不再做时间桶保底。代价是素材前段若击杀少就可能整段不入选——
+    # 这是优先级取舍，不是 bug，已写进 TEST_REPORT。
     for cand in ranked:
         if cand in chosen:
             continue
