@@ -44,6 +44,7 @@ src/kingclip/
 ├─ evaluate.py        evaluate(标注, 预测) -> EvalReport（P/R/F1）
 ├─ dataset.py         审计样本与标注：一致性、覆盖度、规模门槛
 ├─ clip.py            plan_clips / render / verify（V0.2 裁剪与拼接）
+├─ subtitle.py        build_ass（ASS 字幕，交给 libass 渲染）
 └─ testing/
    └─ synth.py        build_video(...) 合成时间轴已知的测试视频
 ```

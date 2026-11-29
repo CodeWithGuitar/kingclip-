@@ -73,3 +73,23 @@ def imwrite_unicode(path, image: np.ndarray, quality: int = 90) -> bool:
         return False
     target.write_bytes(buffer.tobytes())
     return True
+
+
+def imread_unicode(path) -> np.ndarray | None:
+    """读图，支持中文路径。
+
+    cv2.imread 用 ANSI 路径打开文件，非 ASCII 路径直接返回 None（同样不抛错）。
+    改用 np.fromfile + cv2.imdecode 绕开文件系统编码问题。
+    """
+    from pathlib import Path
+
+    target = Path(path)
+    if not target.exists():
+        return None
+    try:
+        buffer = np.fromfile(str(target), dtype=np.uint8)
+    except OSError:
+        return None
+    if buffer.size == 0:
+        return None
+    return cv2.imdecode(buffer, cv2.IMREAD_COLOR)

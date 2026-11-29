@@ -18,6 +18,7 @@ from pathlib import Path
 
 from kingclip.config import ClipConfig
 from kingclip.detect.dedupe import Event
+from kingclip.subtitle import build_ass, event_title_entries
 from kingclip.video.probe import VideoMeta, probe
 
 # 片头片尾允许的时长误差（秒）。低于这个值说明裁剪点基本准确。
@@ -36,6 +37,7 @@ class ClipPlan:
     event_time: float
     start: float
     end: float
+    label: str = ""
     merged_types: list[str] = field(default_factory=list)
 
     @property
@@ -45,6 +47,7 @@ class ClipPlan:
     def as_dict(self) -> dict:
         return {
             "event_type": self.event_type,
+            "label": self.label,
             "event_time": round(self.event_time, 2),
             "start": round(self.start, 2),
             "end": round(self.end, 2),
@@ -143,6 +146,7 @@ def plan_clips(
                 event_time=event.timestamp,
                 start=start,
                 end=end,
+                label=event.label or event.event_type,
                 merged_types=[event.event_type],
             )
         )
@@ -159,6 +163,8 @@ def plan_clips(
                 if plan.event_type not in last.merged_types:
                     last.merged_types.append(plan.event_type)
                     last.event_type = "+".join(last.merged_types)
+                    if plan.label and plan.label not in last.label:
+                        last.label = f"{last.label} · {plan.label}" if last.label else plan.label
                 continue
             merged.append(plan)
         plans = merged
@@ -176,9 +182,9 @@ def plan_clips(
     return plans
 
 
-def _run(cmd: list[str]) -> None:
+def _run(cmd: list[str], cwd: Path | None = None) -> None:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=cwd)
     except FileNotFoundError as exc:
         raise ClipError("未找到 ffmpeg，请确认已安装并在 PATH 中") from exc
     except subprocess.TimeoutExpired as exc:
@@ -203,10 +209,49 @@ def _double_bitrate(value: str) -> str:
 
 
 def cut_segment(
-    video: str | Path, plan: ClipPlan, out_path: Path, config: ClipConfig
+    video: str | Path,
+    plan: ClipPlan,
+    out_path: Path,
+    config: ClipConfig,
+    size: tuple[int, int] | None = None,
 ) -> Path:
-    """裁剪单个片段。重新编码以保证切点精确、且各片段参数一致（便于无损拼接）。"""
+    """裁剪单个片段。重新编码以保证切点精确、且各片段参数一致（便于无损拼接）。
+
+    字幕通过独立的 .ass 文件挂载：FFmpeg 在 cwd 下按文件名查找，
+    从而绕开 Windows 盘符在 filter 参数里的转义地狱。
+    """
+    out_path = out_path.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    video_abs = str(Path(video).resolve())
+
+    filter_args: list[str] = []
+    work_dir: Path | None = None
+    subtitle_cfg = config.subtitle
+    if subtitle_cfg.enabled and plan.label:
+        width, height = size or probe(video_abs).display_size
+        entries = event_title_entries(
+            plan.label,
+            start=subtitle_cfg.start,
+            duration=subtitle_cfg.duration,
+            clip_length=plan.duration,
+        )
+        if entries:
+            ass_path = out_path.with_suffix(".ass")
+            ass_path.write_text(
+                build_ass(
+                    entries,
+                    width=width,
+                    height=height,
+                    font_name=subtitle_cfg.font_name,
+                    font_size_ratio=subtitle_cfg.font_size_ratio,
+                    outline=subtitle_cfg.outline,
+                    margin_v_ratio=subtitle_cfg.margin_v_ratio,
+                ),
+                encoding="utf-8",
+            )
+            filter_args = ["-vf", f"ass={ass_path.name}"]
+            work_dir = out_path.parent
+
     rate_args: list[str] = []
     if config.max_bitrate.strip():
         rate_args = [
@@ -217,9 +262,10 @@ def cut_segment(
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
         # 输入端 seek + 重编码 = 精确切点；输出端 seek 会从关键帧开始，误差可达数秒
         "-ss", f"{plan.start:.3f}",
-        "-i", str(video),
+        "-i", video_abs,
         "-t", f"{plan.duration:.3f}",
         "-map", "0:v:0", "-map", "0:a?",
+        *filter_args,
         "-c:v", "libx264", "-preset", config.preset, "-crf", str(config.crf),
         *rate_args,
         "-pix_fmt", "yuv420p",
@@ -227,7 +273,7 @@ def cut_segment(
         "-movflags", "+faststart", "-avoid_negative_ts", "make_zero",
         str(out_path),
     ]
-    _run(cmd)
+    _run(cmd, cwd=work_dir)
     if not out_path.exists() or out_path.stat().st_size == 0:
         raise ClipError(f"片段未生成: {out_path}")
     return out_path
@@ -296,7 +342,7 @@ def render(
     results: list[SegmentResult] = []
     for idx, plan in enumerate(plans):
         name = f"seg_{idx:03d}_{plan.event_type}_{int(plan.start):04d}s.mp4"
-        path = cut_segment(video, plan, seg_dir / name, config)
+        path = cut_segment(video, plan, seg_dir / name, config, size=meta.display_size)
         seg_meta = probe(path)
         results.append(
             SegmentResult(

@@ -117,6 +117,21 @@ class DedupeConfig(BaseModel):
     suppress_lower_tiers: bool = True
 
 
+class SubtitleConfig(BaseModel):
+    """片段字幕。字体必须可商用，默认给出 Windows 常见字体仅为本地预览，
+    正式出片前应换成思源黑体等 OFL 字体，详见 docs/LICENSES.md。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    font_name: str = "Microsoft YaHei"
+    font_size_ratio: float = Field(default=0.05, gt=0.0, le=0.2)
+    outline: float = Field(default=2.5, ge=0.0)
+    margin_v_ratio: float = Field(default=0.18, ge=0.0, le=0.5)
+    start: float = Field(default=0.25, ge=0.0)
+    duration: float = Field(default=2.0, gt=0.0)
+
+
 class ClipConfig(BaseModel):
     """片段裁剪参数。
 
@@ -139,6 +154,7 @@ class ClipConfig(BaseModel):
     # 码率上限。1080p60 游戏画面难压，只靠 CRF 会到 15~20Mbps，
     # 5 分钟集锦就 700MB+，没法分享。留空表示不限制。
     max_bitrate: str = "8M"
+    subtitle: SubtitleConfig = Field(default_factory=SubtitleConfig)
 
     def pre_for(self, event_type: str) -> float:
         return self.per_event_pre.get(event_type, self.default_pre)

@@ -98,12 +98,11 @@ def cmd_roi_preview(args) -> int:
 
 
 def cmd_bench_ocr(args) -> int:
-    import cv2
-
+    from kingclip.imaging.roi import imread_unicode
     from kingclip.ocr.engine import RapidOcrEngine
 
     cfg = load_pipeline_config(args.config)
-    image = cv2.imread(args.image)
+    image = imread_unicode(args.image)
     if image is None:
         print(f"无法读取图片: {args.image}", file=sys.stderr)
         return 2
@@ -250,6 +249,10 @@ def cmd_clip(args) -> int:
         clip_updates["merge_overlap"] = False
     if args.max_total is not None:
         clip_updates["max_total_sec"] = args.max_total
+    if args.no_subtitles:
+        clip_updates["subtitle"] = cfg.clip.subtitle.model_copy(update={"enabled": False})
+    elif args.font:
+        clip_updates["subtitle"] = cfg.clip.subtitle.model_copy(update={"font_name": args.font})
     if clip_updates:
         cfg = cfg.model_copy(
             update={"clip": cfg.clip.model_copy(update=clip_updates)}
@@ -374,6 +377,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-total", type=float, help="成片总时长上限（秒）")
     p.add_argument("--no-merge", action="store_true", help="不合并重叠片段")
     p.add_argument("--no-concat", action="store_true", help="只裁片段，不拼接")
+    p.add_argument("--no-subtitles", action="store_true", help="不烧录事件标题字幕")
+    p.add_argument("--font", help="字幕字体名，如 Source Han Sans SC")
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_clip)

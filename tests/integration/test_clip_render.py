@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from kingclip.clip import ClipError, plan_clips, render, verify
-from kingclip.config import ClipConfig, load_pipeline_config
+from kingclip.config import ClipConfig, SubtitleConfig, load_pipeline_config
 from kingclip.pipeline import analyze
 from kingclip.video.probe import probe
 
@@ -125,3 +126,66 @@ def test_empty_events_raises(detected, tmp_path_factory):
     out = tmp_path_factory.mktemp("clips_empty")
     with pytest.raises(ClipError, match="没有可裁剪的事件"):
         render(video, [], ClipConfig(**FAST), out)
+
+
+def _grab_frame(video: Path, timestamp: float, out_path: Path, crop: str | None = None) -> Path:
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+           "-ss", f"{timestamp:.2f}", "-i", str(video), "-frames:v", "1"]
+    if crop:
+        cmd += ["-vf", crop]
+    cmd.append(str(out_path))
+    subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+    return out_path
+
+
+def test_subtitle_glyphs_are_actually_rendered(detected, tmp_path_factory):
+    """字幕不能只看"命令没报错"——字体缺失时 libass 会把中文渲染成方框，且不报错。
+
+    做法：渲染带字幕的片段，截取画面底部（只含字幕、不含游戏内播报），
+    再对这部分做 OCR。能读出文字，才说明字形真的画出来了。
+    """
+    video, events, _ = detected
+    target = [e for e in events if e.event_type == "triple_kill"]
+    assert target, "合成样本应检出 triple_kill"
+    label = target[0].label
+    assert label and label != "triple_kill", "事件应带中文标签"
+
+    cfg = ClipConfig(
+        default_pre=1.0, default_post=1.5, preset="ultrafast", crf=30,
+        subtitle=SubtitleConfig(enabled=True),
+    )
+    out = tmp_path_factory.mktemp("clips_subtitle")
+    result = render(video, target, cfg, out, concat=False)
+    segment = result.segments[0]
+
+    # 只截底部 30%：游戏内播报在画面上部，不会落进这个区域
+    frame = _grab_frame(
+        segment.path, 1.2, out / "subtitle_frame.png", crop="crop=iw:ih*0.30:0:ih*0.62"
+    )
+    assert frame.exists()
+
+    from kingclip.config import OcrConfig
+    from kingclip.imaging.roi import imread_unicode
+    from kingclip.ocr.engine import RapidOcrEngine
+
+    image = imread_unicode(frame)
+    assert image is not None, "截图读取失败"
+    engine = RapidOcrEngine(OcrConfig(limit_side_len=960))
+    texts = engine.recognize(image).texts
+    joined = "".join(texts)
+    assert "决胜" in joined or "连" in joined, (
+        f"字幕未渲染出来（可能是字体缺失导致方框）：OCR 读到 {texts!r}，期望包含 {label!r}"
+    )
+
+
+def test_subtitle_can_be_disabled(detected, tmp_path_factory):
+    video, events, _ = detected
+    target = [e for e in events if e.event_type == "triple_kill"]
+    cfg = ClipConfig(
+        default_pre=1.0, default_post=1.5, preset="ultrafast", crf=30,
+        subtitle=SubtitleConfig(enabled=False),
+    )
+    out = tmp_path_factory.mktemp("clips_nosub")
+    result = render(video, target, cfg, out, concat=False)
+    segment = result.segments[0]
+    assert not segment.path.with_suffix(".ass").exists()
