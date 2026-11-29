@@ -117,6 +117,36 @@ class DedupeConfig(BaseModel):
     suppress_lower_tiers: bool = True
 
 
+class ClipConfig(BaseModel):
+    """片段裁剪参数。
+
+    播报出现在击杀**之后** 1~2 秒，所以前摇（pre）要比后摇长，
+    否则片段会从"击杀已经打完"开始。默认值来自蓝图的初始实验参数，需按真实样本调整。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_pre: float = Field(default=12.0, ge=0.0)
+    default_post: float = Field(default=8.0, ge=0.0)
+    per_event_pre: dict[str, float] = Field(default_factory=dict)
+    per_event_post: dict[str, float] = Field(default_factory=dict)
+    merge_overlap: bool = True
+    max_total_sec: float = Field(default=0.0, ge=0.0)
+    min_segment_sec: float = Field(default=1.0, gt=0.0)
+    crf: int = Field(default=23, ge=0, le=51)
+    preset: str = "veryfast"
+    audio_bitrate: str = "128k"
+    # 码率上限。1080p60 游戏画面难压，只靠 CRF 会到 15~20Mbps，
+    # 5 分钟集锦就 700MB+，没法分享。留空表示不限制。
+    max_bitrate: str = "8M"
+
+    def pre_for(self, event_type: str) -> float:
+        return self.per_event_pre.get(event_type, self.default_pre)
+
+    def post_for(self, event_type: str) -> float:
+        return self.per_event_post.get(event_type, self.default_post)
+
+
 class PipelineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -128,6 +158,7 @@ class PipelineConfig(BaseModel):
     ocr: OcrConfig = Field(default_factory=OcrConfig)
     gate: GateConfig = Field(default_factory=GateConfig)
     dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
+    clip: ClipConfig = Field(default_factory=ClipConfig)
     keywords_file: str = "configs/keywords.yaml"
     roi_profile: str = "default_16x9"
     roi_file: str = "configs/roi/profiles.yaml"

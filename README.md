@@ -76,6 +76,30 @@ python -m kingclip analyze data/sample.mp4 --json
 --screenshot-mode frame # 保存整帧而非 ROI 图
 ```
 
+## 裁剪成片（V0.2）
+
+```bash
+# 先识别，再裁剪（默认读 out/<视频名>/events.json）
+python -m kingclip analyze data/sample.mp4
+python -m kingclip clip data/sample.mp4
+
+# 自定义前后摇 / 只要片段不拼接
+python -m kingclip clip data/sample.mp4 --pre 8 --post 5 --no-concat
+```
+
+产出：
+
+```
+out/<视频名>/clips/
+├─ segments/seg_000_*.mp4    # 逐个片段
+├─ highlights.mp4            # 拼接成片（H.264/AAC，8Mbps 上限）
+└─ clip_report.json          # 每段的规划区间、实测时长、误差
+```
+
+默认前 12 秒 / 后 8 秒（播报出现在击杀之后，所以前摇更长），按事件类型可覆盖；
+重叠片段自动合并，避免同一场战斗出两段。码率上限 8 Mbps —— 1080p60 游戏画面
+只靠 CRF 会到 15~20 Mbps，5 分钟集锦就 700MB+，没法分享。
+
 ## 评估（算准确率）
 
 ```bash

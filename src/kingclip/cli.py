@@ -237,6 +237,74 @@ def cmd_dataset(args) -> int:
     return 0
 
 
+def cmd_clip(args) -> int:
+    from kingclip.clip import ClipError, load_events, render, verify
+
+    cfg = load_pipeline_config(args.config)
+    clip_updates: dict = {}
+    if args.pre is not None:
+        clip_updates["default_pre"] = args.pre
+    if args.post is not None:
+        clip_updates["default_post"] = args.post
+    if args.no_merge:
+        clip_updates["merge_overlap"] = False
+    if args.max_total is not None:
+        clip_updates["max_total_sec"] = args.max_total
+    if clip_updates:
+        cfg = cfg.model_copy(
+            update={"clip": cfg.clip.model_copy(update=clip_updates)}
+        )
+
+    events_path = args.events or f"out/{Path(args.video).stem}/events.json"
+    try:
+        events = load_events(events_path)
+    except ClipError as exc:
+        print(f"{exc}\n可先运行: kingclip analyze {args.video}", file=sys.stderr)
+        return 2
+    if not events:
+        print("事件文件里没有任何事件，无可裁剪内容", file=sys.stderr)
+        return 2
+
+    out_dir = args.out or f"out/{Path(args.video).stem}/clips"
+    try:
+        result = render(args.video, events, cfg.clip, out_dir, concat=not args.no_concat)
+    except ClipError as exc:
+        print(f"裁剪失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print()
+        print("── 片段 ────────────────────────────────────────────")
+        for seg in result.segments:
+            plan = seg.plan
+            print(
+                f"  {plan.start:6.2f}-{plan.end:6.2f}s  {plan.event_type:<14} "
+                f"时长 {seg.duration:5.2f}s  误差 {seg.duration_error:.2f}s  "
+                f"{'有音轨' if seg.has_audio else '无音轨'}"
+            )
+        print()
+        print(f"  拼接成片  {result.output_path or '（未拼接）'}")
+        print(f"  总时长    {result.total_duration:.2f}s")
+
+        problems = verify(result)
+        if problems:
+            print()
+            print(f"── 校验未通过（{len(problems)}）─────────────────────────")
+            for item in problems:
+                print(f"  ! {item}")
+        else:
+            print("  校验通过：切点误差、音画同步、编码均达标")
+
+    report = Path(out_dir) / "clip_report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps(result.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return 0 if not verify(result) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
     parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
@@ -296,6 +364,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-events", type=int, default=50)
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.set_defaults(func=cmd_dataset)
+
+    p = sub.add_parser("clip", help="按事件裁出高光片段并拼接成片（V0.2）")
+    p.add_argument("video")
+    p.add_argument("--events", help="events.json 路径，默认 out/<视频名>/events.json")
+    p.add_argument("-o", "--out", help="输出目录，默认 out/<视频名>/clips")
+    p.add_argument("--pre", type=float, help="前摇秒数，覆盖配置")
+    p.add_argument("--post", type=float, help="后摇秒数，覆盖配置")
+    p.add_argument("--max-total", type=float, help="成片总时长上限（秒）")
+    p.add_argument("--no-merge", action="store_true", help="不合并重叠片段")
+    p.add_argument("--no-concat", action="store_true", help="只裁片段，不拼接")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.add_argument("-c", "--config")
+    p.set_defaults(func=cmd_clip)
 
     return parser
 
