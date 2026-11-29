@@ -10,6 +10,7 @@ from kingclip.motion import (
     expand_around_anchors,
     merge_windows,
     pick_windows,
+    trim_quiet_edges,
 )
 
 
@@ -131,3 +132,75 @@ def test_window_duration_and_dict():
     w = HighlightWindow(1.0, 3.5, 0.42, 0.9)
     assert w.duration == 2.5
     assert w.as_dict()["duration"] == 2.5
+
+
+# ---------- trim_quiet_edges ----------
+
+
+def _full_window(points: list[MotionPoint]) -> HighlightWindow:
+    last = points[-1].timestamp
+    period = 1 / 6.0
+    return HighlightWindow(0.0, round(last + period, 3), 0.4, 0.9)
+
+
+def test_trim_cuts_quiet_head_and_tail():
+    # 高动作在 2~4s，两端各 2s 是走路/清兵那种低动作
+    points = curve([0.1] * 12 + [0.9] * 12 + [0.1] * 12)
+    win = _full_window(points)
+    trimmed = trim_quiet_edges(
+        points, win, [3.0], trim_ratio=0.5, min_duration=1.0, guard=0.1
+    )
+    assert trimmed.start >= 1.8
+    assert trimmed.end <= 4.5
+    assert trimmed.start <= 3.0 <= trimmed.end
+    assert trimmed.peak == 0.9
+
+
+def test_trim_never_cuts_the_anchor():
+    # 击杀落在后段平静区，guard 之后的低动作也不许把锚点切出去
+    points = curve([0.1] * 12 + [0.9] * 6 + [0.1] * 18)
+    win = _full_window(points)
+    anchor = 5.5
+    trimmed = trim_quiet_edges(
+        points, win, [anchor], trim_ratio=0.5, min_duration=1.0, guard=0.6
+    )
+    assert trimmed.start <= anchor <= trimmed.end
+    assert trimmed.end >= 5.8
+
+
+def test_trim_gives_up_when_min_duration_cannot_be_kept():
+    # 窗口本身 2.17s，收边只剩 0.17s；扩不回 1.5s 就放弃裁剪
+    points = curve([0.1] * 2 + [0.9] * 3 + [0.1] * 8)
+    win = _full_window(points)
+    trimmed = trim_quiet_edges(
+        points, win, [0.5], trim_ratio=0.5, min_duration=1.5, guard=0.1
+    )
+    assert (trimmed.start, trimmed.end) == (win.start, win.end)
+
+
+def test_trim_can_be_disabled():
+    points = curve([0.1] * 12 + [0.9] * 12 + [0.1] * 12)
+    win = _full_window(points)
+    assert trim_quiet_edges(points, win, [3.0], trim_ratio=0) is win
+    assert trim_quiet_edges(points, win, [3.0], trim_ratio=1.0) is win
+
+
+def test_trim_without_points_or_anchors_is_safe():
+    win = HighlightWindow(0.0, 3.0, 0.5, 0.9)
+    assert trim_quiet_edges([], win, [1.0]) is win
+    points = curve([0.1, 0.9, 0.9, 0.1, 0.1])
+    trimmed = trim_quiet_edges(points, win, [], trim_ratio=0.5, min_duration=1.0)
+    assert trimmed.start <= trimmed.end
+
+
+def test_expand_trims_quiet_edges_by_default():
+    # 0.35 的扩展阈值放行 0.35 的「半活跃」帧，收边阈值 0.5 应该把它们裁掉
+    points = curve([0.35] * 20 + [0.9] * 24 + [0.35] * 20)
+    anchor = 7.0
+    trimmed = expand_around_anchors(points, [anchor])[0]
+    raw = expand_around_anchors(points, [anchor], trim_ratio=0)[0]
+    assert trimmed.duration < raw.duration
+    # 高动作段是索引 20~43，即 3.333~7.167s；收边应落在这一段内
+    assert trimmed.start >= 3.3
+    assert trimmed.end <= 8.0
+    assert trimmed.start <= anchor <= trimmed.end

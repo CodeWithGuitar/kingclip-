@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from kingclip.detect.dedupe import Event
+from kingclip.motion import HighlightWindow, MotionPoint
 from kingclip.restyle import SourceSpan
 from kingclip.select import (
     Candidate,
@@ -224,3 +226,33 @@ def test_plan_slices_uses_best_candidate_first():
     high = cand(10, 3.0, peak=50, mean=40, tier=5)
     chosen, _slices = plan_slices([low, high], pattern=PATTERN, target=3.2)
     assert [c.span.start for c in chosen] == [10.0]
+
+
+# ---------- build_candidates 参数透传 ----------
+
+
+def test_build_candidates_passes_trim_ratio(monkeypatch):
+    """收边参数必须真的传到窗口函数，否则 CLI/调用方改了也没用。"""
+    from kingclip import select as sel
+
+    seen: dict = {}
+
+    def fake_curve(meta, *, sample_fps=6.0):
+        return [MotionPoint(0.0, 0.5), MotionPoint(0.2, 0.9)]
+
+    def fake_expand(points, anchors, **kwargs):
+        seen.update(kwargs)
+        return [HighlightWindow(0.0, 1.0, 0.5, 0.9)]
+
+    monkeypatch.setattr(sel, "motion_curve", fake_curve)
+    monkeypatch.setattr(sel, "expand_around_anchors", fake_expand)
+
+    class Meta:
+        path = str(V)
+
+    events = [Event(0.1, "kill", "击杀", 1, 0.9, "3vs0", 3)]
+    result = sel.build_candidates(Meta(), events, trim_ratio=0.75)
+    assert len(result) == 1
+    assert seen["trim_ratio"] == 0.75
+    assert seen["pre_max"] == 6.0
+    assert seen["post_max"] == 4.0

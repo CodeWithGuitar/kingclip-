@@ -101,10 +101,12 @@ def build_candidates(
     sample_fps: float = 6.0,
     pre_max: float = 6.0,
     post_max: float = 4.0,
+    trim_ratio: float = 0.5,
 ) -> list[Candidate]:
     """从一段素材里提取候选高光窗口并打分。
 
     窗口位置由击杀播报决定（检测可靠），宽度由运动曲线决定（动作落下去就收）。
+    窗口内部再按 `trim_ratio` 收边，去掉两端残留的平静帧（0 可关闭）。
     事件类型与档次按"时间落在窗口内"回填——窗口合并后仍能知道这一波包含哪些击杀。
     """
     if not events:
@@ -114,7 +116,8 @@ def build_candidates(
         return []
 
     windows = expand_around_anchors(
-        points, [e.timestamp for e in events], pre_max=pre_max, post_max=post_max
+        points, [e.timestamp for e in events],
+        pre_max=pre_max, post_max=post_max, trim_ratio=trim_ratio,
     )
     if not windows:
         return []

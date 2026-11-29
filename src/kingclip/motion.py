@@ -185,6 +185,85 @@ def _make_window(
     )
 
 
+def trim_quiet_edges(
+    points: list[MotionPoint],
+    window: HighlightWindow,
+    anchors: list[float],
+    *,
+    trim_ratio: float = 0.5,
+    min_duration: float = 2.5,
+    guard: float = 0.5,
+) -> HighlightWindow:
+    """裁掉窗口两端的平静段，但保住锚点和最短时长。纯函数。
+
+    为什么要二次筛
+    --------------
+    `expand_around_anchors` 用的 `rise_ratio=0.35` 是扫出来的折中值：
+    调到 0.45 会把窗口压到 2.2s（剪不出动作），0.25 又等于没筛。
+    问题是它仍然放行「动作已衰减但没跌破 0.35」的边缘帧，
+    加上 `min_duration` 向两侧补足，成片里就会出现走路/清兵的尾巴。
+
+    所以这里**不动已验证的扩展阈值**，只在窗口内部做一次更严格的收边：
+    以窗口自身峰值为参照，两端连续低于 `peak × trim_ratio` 的帧被裁掉。
+    两条硬约束：
+    1. 锚点前后 `guard` 秒内不许裁——击杀时刻是核心，不能切掉；
+    2. 裁完不能短于 `min_duration`——太短的镜头观众看不清。
+
+    两条都满足不了时返回原窗口（宁可留尾巴，也不能切掉击杀）。
+    """
+    if not points or trim_ratio <= 0 or trim_ratio >= 1.0:
+        return window
+    times = np.asarray([p.timestamp for p in points], dtype=np.float32)
+    scores = np.asarray([p.score for p in points], dtype=np.float32)
+    period = float(np.median(np.diff(times))) if len(times) > 1 else 0.5
+
+    lo = int(np.searchsorted(times, window.start, side="left"))
+    hi = int(np.searchsorted(times, window.end, side="right"))
+    if hi - lo < 3:
+        return window
+
+    seg = scores[lo:hi]
+    peak = float(seg.max())
+    floor = peak * trim_ratio
+    if floor <= 0:
+        return window
+
+    # 锚点必须留住；没有锚点时退化成窗口中心（调用方一般都会给）
+    if anchors:
+        keep_from = float(min(anchors)) - guard
+        keep_to = float(max(anchors)) + guard
+    else:
+        mid = (window.start + window.end) / 2.0
+        keep_from = keep_to = mid
+
+    new_lo = lo
+    while new_lo < hi - 1 and scores[new_lo] < floor and times[new_lo] < keep_from:
+        new_lo += 1
+    new_hi = hi - 1
+    while new_hi > new_lo and scores[new_hi] < floor and times[new_hi] > keep_to:
+        new_hi -= 1
+
+    duration = float(times[new_hi]) - float(times[new_lo]) + period
+    if duration < min_duration:
+        # 对称往回扩；扩不满就放弃裁剪，避免切掉击杀
+        steps = int(np.ceil((min_duration - duration) / (2.0 * period)))
+        new_lo = max(lo, new_lo - steps)
+        new_hi = min(hi - 1, new_hi + steps)
+        if float(times[new_hi]) - float(times[new_lo]) + period < min_duration:
+            return window
+
+    if new_lo == lo and new_hi == hi - 1:
+        return window
+
+    kept = scores[new_lo:new_hi + 1]
+    return HighlightWindow(
+        start=round(float(times[new_lo]), 3),
+        end=round(float(times[new_hi]) + period, 3),
+        score=round(float(kept.mean()), 4),
+        peak=round(float(kept.max()), 4),
+    )
+
+
 def expand_around_anchors(
     points: list[MotionPoint],
     anchors: list[float],
@@ -193,6 +272,7 @@ def expand_around_anchors(
     post_max: float = 4.0,
     rise_ratio: float = 0.35,
     min_duration: float = 2.5,
+    trim_ratio: float = 0.5,
 ) -> list[HighlightWindow]:
     """以击杀时刻为锚点，用运动曲线决定这一波的起止。纯函数。
 
@@ -203,6 +283,10 @@ def expand_around_anchors(
     做法：从锚点向前/向后走，直到运动强度跌破「本次峰值 × rise_ratio」，
     并受 pre_max / post_max 约束。rise_ratio 默认 0.35：
     实测 0.25 会纳入一半素材（等于没筛），0.55 又只剩 1 秒（剪不出动作）。
+
+    生成窗口后再用 `trim_ratio` 做一次内部收边，去掉边缘残留的平静帧
+    （改动阈值会破坏上面已验证的 0.35，所以两次筛分开）。
+    `trim_ratio=0` 可关掉收边，行为与旧版完全一致。
     """
     if not points or not anchors:
         return []
@@ -239,6 +323,12 @@ def expand_around_anchors(
                 end=round(win.end + deficit, 3),
                 score=win.score,
                 peak=win.peak,
+            )
+        if trim_ratio > 0:
+            # 收边时只认落在本窗口里的锚点；merge 前每个窗口通常只有一个。
+            inside = [a for a in anchors if win.start - 0.01 <= a <= win.end + 0.01]
+            win = trim_quiet_edges(
+                points, win, inside, trim_ratio=trim_ratio, min_duration=min_duration
             )
         windows.append(win)
 
