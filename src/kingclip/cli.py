@@ -308,6 +308,29 @@ def cmd_clip(args) -> int:
     return 0 if not verify(result) else 1
 
 
+def _lan_ips() -> list[str]:
+    """列出本机局域网 IPv4，供手机访问使用。"""
+    import socket
+
+    ips: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+    except OSError:
+        pass
+    if not ips:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(("8.8.8.8", 80))
+            ips.append(sock.getsockname()[0])
+            sock.close()
+        except OSError:
+            pass
+    return ips
+
+
 def cmd_web(args) -> int:
     """一条命令起服务并自动打开浏览器 —— 这是交付给普通用户的入口。"""
     import threading
@@ -322,8 +345,10 @@ def cmd_web(args) -> int:
         )
         return 2
 
-    host = "127.0.0.1"
-    url = f"http://{host}:{args.port}"
+    host = args.host
+    # 0.0.0.0 时浏览器不能访问 0.0.0.0，要换成局域网 IP 才能给手机用
+    display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    url = f"http://{display_host}:{args.port}"
     app = create_app(Path(args.data_dir) if args.data_dir else None)
 
     if not args.no_browser:
@@ -332,6 +357,9 @@ def cmd_web(args) -> int:
     print()
     print("  KingClip 已启动")
     print(f"  地址：{url}")
+    if host in ("0.0.0.0", "::"):
+        for ip in _lan_ips():
+            print(f"  手机访问：http://{ip}:{args.port}（需同一 WiFi）")
     print(f"  数据：{args.data_dir or (Path(__file__).resolve().parents[2] / 'web_runs')}")
     print("  停止：Ctrl+C")
     print()
@@ -423,6 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("web", help="启动图形界面（上传/剪辑/预览/导出）")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--data-dir", help="运行数据目录，默认 ./web_runs")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="监听地址；0.0.0.0 表示允许手机等局域网设备访问")
     p.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     p.set_defaults(func=cmd_web)
 
