@@ -35,10 +35,49 @@
     <ul class="filelist" id="video-list"></ul>
   </section>
 
-  <!-- 第二步：背景音乐 -->
+  <!-- 第二步：识别方式 -->
+  <section class="card" id="step-anchor">
+    <div class="card-head">
+      <h2><span class="num">2</span> 怎么找击杀</h2>
+      <span class="hint">不同视角要选不同的方式，选错会读不到</span>
+    </div>
+
+    <div class="options">
+      <label class="option">
+        <input type="radio" name="anchor-mode" value="kills" checked />
+        <div>
+          <strong>个人击杀计数</strong>
+          <span>右上角小剑旁的数字，每次 +1 是一次击杀 · 观战/回放用这个</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="anchor-mode" value="score" />
+        <div>
+          <strong>团队比分 N vs M</strong>
+          <span>读顶部比分变化，双方击杀都算 · 比分被遮挡时读不到</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="anchor-mode" value="broadcast" />
+        <div>
+          <strong>击杀播报文字</strong>
+          <span>找「二连击破」「团灭」等字样 · 自己打的录屏用这个</span>
+        </div>
+      </label>
+    </div>
+
+    <div class="span-row" id="span-row">
+      <span class="span-label">每个击杀截取</span>
+      <label>前 <input type="number" id="kill-pre" value="3" min="0" max="15" step="0.5" /> 秒</label>
+      <label>后 <input type="number" id="kill-post" value="2" min="0" max="15" step="0.5" /> 秒</label>
+      <span class="muted small">锚点时刻为中心，向左向右各取这么多</span>
+    </div>
+  </section>
+
+  <!-- 第三步：背景音乐 -->
   <section class="card" id="step-bgm">
     <div class="card-head">
-      <h2><span class="num">2</span> 背景音乐</h2>
+      <h2><span class="num">3</span> 背景音乐</h2>
       <span class="hint">不内置任何音乐素材，避免版权问题</span>
     </div>
 
@@ -88,7 +127,7 @@
   <!-- 进度 -->
   <section class="card hidden" id="step-progress">
     <div class="card-head">
-      <h2><span class="num">3</span> 处理进度</h2>
+      <h2><span class="num">4</span> 处理进度</h2>
       <span class="stage" id="stage-label">排队中</span>
     </div>
     <div class="progress"><div class="bar" id="progress-bar"></div></div>
@@ -99,7 +138,7 @@
   <!-- 结果 -->
   <section class="card hidden" id="step-result">
     <div class="card-head">
-      <h2><span class="num">4</span> 成片预览</h2>
+      <h2><span class="num">5</span> 成片预览</h2>
       <span class="hint" id="result-meta"></span>
     </div>
     <video id="result-video" controls playsinline preload="metadata"></video>
@@ -113,7 +152,8 @@
   <section class="card hidden" id="step-error">
     <div class="card-head"><h2>出错了</h2></div>
     <p class="error" id="error-text"></p>
-    <p class="muted small">常见原因：录屏里没有击杀播报、ROI 未校准、多段视频分辨率不一致。</p>
+    <p class="muted small">常见原因：选错了识别方式（观战用「个人击杀计数」，自己打的用「击杀播报文字」）、
+      素材不是对局录像、或比分/计数被面板遮挡。</p>
   </section>
 </main>
 

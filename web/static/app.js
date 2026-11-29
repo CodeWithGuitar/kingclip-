@@ -9,6 +9,7 @@ const state = {
   videoFile: null,
   jobId: null,
   timer: null,
+  anchor: "kills",
 };
 
 /* ---------- 工具 ---------- */
@@ -71,6 +72,15 @@ const dz = $("dropzone");
 );
 dz.addEventListener("drop", (e) => { if (e.dataTransfer?.files) addVideos(e.dataTransfer.files); });
 
+/* ---------- 识别方式 ---------- */
+document.querySelectorAll('input[name="anchor-mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    state.anchor = radio.value;
+    // 播报文字是按事件类型算前后摇的，左右时长对它无意义
+    $("span-row").classList.toggle("hidden", state.anchor === "broadcast");
+  });
+});
+
 /* ---------- BGM ---------- */
 document.querySelectorAll('input[name="bgm-mode"]').forEach((radio) => {
   radio.addEventListener("change", () => {
@@ -108,6 +118,9 @@ $("start-btn").addEventListener("click", async () => {
   state.videos.forEach((file) => form.append("videos", file));
   if (state.bgmMode === "audio" && state.audioFile) form.append("bgm_audio", state.audioFile);
   if (state.bgmMode === "video" && state.videoFile) form.append("bgm_video", state.videoFile);
+  form.append("anchor", state.anchor);
+  form.append("kill_pre", $("kill-pre").value || "3");
+  form.append("kill_post", $("kill-post").value || "2");
 
   $("start-btn").disabled = true;
   setStatus("上传中…");
@@ -161,8 +174,9 @@ function renderJob(job) {
   list.innerHTML = "";
   job.clips.forEach((clip) => {
     const li = document.createElement("li");
+    const conf = clip.confidence >= 1 ? "" : ` · 置信度 ${clip.confidence.toFixed(2)}`;
     li.innerHTML = `<span><span class="label">${clip.label}</span> · ${clip.video}</span>
-      <span class="ts">${fmtTime(clip.timestamp)} · 置信度 ${clip.confidence.toFixed(2)}</span>`;
+      <span class="ts">${fmtTime(clip.timestamp)}${conf}</span>`;
     list.appendChild(li);
   });
 }
@@ -175,7 +189,7 @@ function finish(job) {
   $("result-video").src = src;
   $("open-link").href = src;
   $("download-link").href = `/api/jobs/${job.id}/download`;
-  $("result-meta").textContent = `${job.clip_count} 个片段 · ${job.duration_sec.toFixed(1)} 秒`;
+  $("result-meta").textContent = `${job.clip_count} 个片段 · ${job.duration_sec.toFixed(1)} 秒 · ${job.anchor_label || ""}`;
   $("step-result").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 

@@ -147,3 +147,76 @@ def test_job_with_bgm_extracted_from_reference(client, synth_video):
     media = client.get(f"/api/jobs/{job_id}/video")
     assert media.status_code == 200
     assert len(media.content) > 10_000
+
+
+# ---------- 锚点选择 ----------
+
+def test_rejects_unknown_anchor(client, synth_video):
+    video, _truth = synth_video
+    with video.open("rb") as fh:
+        resp = client.post(
+            "/api/jobs",
+            files={"videos": (video.name, fh, "video/mp4")},
+            data={"anchor": "nonsense"},
+        )
+    assert resp.status_code == 400
+    assert "未知的识别方式" in resp.json()["detail"]
+
+
+def test_rejects_negative_span(client, synth_video):
+    video, _truth = synth_video
+    with video.open("rb") as fh:
+        resp = client.post(
+            "/api/jobs",
+            files={"videos": (video.name, fh, "video/mp4")},
+            data={"anchor": "kills", "kill_pre": "-1", "kill_post": "2"},
+        )
+    assert resp.status_code == 400
+    assert "不能为负" in resp.json()["detail"]
+
+
+def test_default_anchor_is_broadcast(client, synth_video):
+    video, _truth = synth_video
+    with video.open("rb") as fh:
+        resp = client.post(
+            "/api/jobs",
+            files={"videos": (video.name, fh, "video/mp4")},
+        )
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["anchor"] == "broadcast"
+    wait_done(client, body["id"])
+
+
+def test_kills_anchor_uses_fixed_span_around_each_kill(client, synth_video, monkeypatch):
+    """kills 模式：以每次 +1 为锚点，左右定长截取，直接拼接。"""
+    from kingclip.kill_counter import KillCounterScan, KillMoment, KillRect
+
+    scan = KillCounterScan(
+        rect=KillRect(0.7, 0.1, 0.02, 0.04),
+        moments=[KillMoment(6.0, 1), KillMoment(12.0, 2)],
+        frames=20, reads=20,
+    )
+    monkeypatch.setattr(
+        "kingclip.kill_counter.scan_kill_counter", lambda meta, **kw: scan
+    )
+
+    video, _truth = synth_video
+    with video.open("rb") as fh:
+        resp = client.post(
+            "/api/jobs",
+            files={"videos": (video.name, fh, "video/mp4")},
+            data={"anchor": "kills", "kill_pre": "2", "kill_post": "3"},
+        )
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["anchor"] == "kills"
+    assert body["kill_pre"] == 2.0 and body["kill_post"] == 3.0
+
+    final = wait_done(client, body["id"])
+    assert final["status"] == "done", final.get("error")
+    assert final["anchor"] == "kills"
+    assert final["clip_count"] == 2
+    # 每段 2+3=5 秒
+    assert final["duration_sec"] == pytest.approx(10.0, abs=0.6)
+    assert [c["label"] for c in final["clips"]] == ["击杀 K1", "击杀 K2"]

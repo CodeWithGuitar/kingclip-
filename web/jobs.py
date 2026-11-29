@@ -14,7 +14,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kingclip.clip import ClipError, concat_segments, render
+from kingclip.clip import (
+    ClipError,
+    ClipPlan,
+    concat_segments,
+    cut_segment,
+    plan_clips,
+)
 from kingclip.config import load_pipeline_config
 from kingclip.conform import VideoSpec, needs_conform, pick_target
 from kingclip.pipeline import analyze
@@ -22,6 +28,17 @@ from web.bgm import BgmError, mix_bgm
 
 MAX_VIDEOS = 8
 MAX_TOTAL_DURATION = 30 * 60  # 30 分钟，防止一个任务把机器占死
+
+# 三种锚点来源：
+# - broadcast：读击杀播报文字（POV 录屏）
+# - kills：读右上角小剑旁的个人击杀计数（观战/回放）
+# - score：读顶部 N vs M 团队比分（双方击杀）
+ANCHORS = ("broadcast", "kills", "score")
+ANCHOR_LABELS = {
+    "broadcast": "击杀播报（POV 录屏）",
+    "kills": "个人击杀计数（观战/回放）",
+    "score": "团队比分 N vs M",
+}
 
 STAGES = {
     "queued": "排队中",
@@ -63,6 +80,9 @@ class Job:
     duration_sec: float = 0.0
     bgm_source: str = ""
     work_dir: Path | None = None
+    anchor: str = "broadcast"
+    kill_pre: float = 3.0
+    kill_post: float = 2.0
 
     def snapshot(self) -> dict:
         return {
@@ -75,6 +95,10 @@ class Job:
             "error": self.error,
             "videos": self.videos,
             "clip_count": len(self.clips),
+            "anchor": self.anchor,
+            "anchor_label": ANCHOR_LABELS.get(self.anchor, self.anchor),
+            "kill_pre": self.kill_pre,
+            "kill_post": self.kill_post,
             "clips": [
                 {
                     "video": c.video,
@@ -102,11 +126,16 @@ class JobManager:
 
     # ---------- 对外接口 ----------
     def submit(self, video_paths: list[Path], bgm_path: Path | None = None,
-               bgm_source: str = "") -> Job:
+               bgm_source: str = "", anchor: str = "broadcast",
+               kill_pre: float = 3.0, kill_post: float = 2.0) -> Job:
         if not video_paths:
             raise JobError("没有收到视频文件")
         if len(video_paths) > MAX_VIDEOS:
             raise JobError(f"一次最多处理 {MAX_VIDEOS} 段视频")
+        if anchor not in ANCHORS:
+            raise JobError(f"未知的识别方式: {anchor}")
+        if kill_pre < 0 or kill_post < 0:
+            raise JobError("左右时长不能为负")
 
         job_id = uuid.uuid4().hex[:12]
         work_dir = self.work_root / job_id
@@ -116,6 +145,9 @@ class JobManager:
             videos=[p.name for p in video_paths],
             work_dir=work_dir,
             bgm_source=bgm_source,
+            anchor=anchor,
+            kill_pre=kill_pre,
+            kill_post=kill_post,
         )
         with self._lock:
             self._jobs[job_id] = job
@@ -155,10 +187,11 @@ class JobManager:
         work_dir = job.work_dir
         assert work_dir is not None
 
-        # 1) 识别
+        # 1) 找锚点：三种方式统一产出「每个视频 → 一组 ClipPlan」
         self._update(job, status="running", stage="analyzing", progress=3.0,
-                     message=f"共 {len(video_paths)} 段视频")
-        events_by_video = []
+                     message=f"共 {len(video_paths)} 段视频 · "
+                             f"{ANCHOR_LABELS.get(job.anchor, job.anchor)}")
+        plans_by_video: list[tuple[Path, object, list[ClipPlan]]] = []
         total_duration = 0.0
         for idx, path in enumerate(video_paths):
             self._update(
@@ -166,58 +199,57 @@ class JobManager:
                 progress=3.0 + 45.0 * idx / len(video_paths),
                 message=f"识别第 {idx + 1}/{len(video_paths)} 段：{path.name}",
             )
-            result = analyze(path, cfg, output_dir=work_dir / "analyze" / path.stem)
-            total_duration += result.meta.duration_sec
+            plans, meta = self._plans_for(job, path, cfg, work_dir)
+            total_duration += meta.duration_sec
             if total_duration > MAX_TOTAL_DURATION:
                 raise JobError(f"总时长超过 {MAX_TOTAL_DURATION // 60} 分钟，请分段处理")
-            events_by_video.append((path, result))
+            plans_by_video.append((path, meta, plans))
 
-        all_events = [e for _p, r in events_by_video for e in r.events]
-        if not all_events:
-            raise JobError("没有识别到精彩瞬间。可能这段录屏里没有击杀播报，或 ROI 需要重新校准")
+        all_plans = [p for _path, _m, plans in plans_by_video for p in plans]
+        if not all_plans:
+            raise JobError(self._no_anchor_hint(job))
 
         job_clips = [
             JobClip(
                 video=path.name,
-                event_type=event.event_type,
-                label=event.label,
-                timestamp=event.timestamp,
-                confidence=event.confidence,
+                event_type=plan.event_type,
+                label=plan.label,
+                timestamp=plan.event_time,
+                confidence=1.0,
             )
-            for path, result in events_by_video
-            for event in result.events
+            for path, _meta, plans in plans_by_video
+            for plan in plans
         ]
         self._update(job, clips=job_clips)
 
         # 2) 裁剪。素材规格不一致时统一到代表规格（缩放+补边，不裁内容）
         specs = [
-            VideoSpec(width, height, result.meta.fps)
-            for _path, result in events_by_video
-            for width, height in [result.meta.display_size]
+            VideoSpec(width, height, meta.fps)
+            for _path, meta, _plans in plans_by_video
+            for width, height in [meta.display_size]
         ]
         target = pick_target(specs) if needs_conform(specs) else None
         if target is not None:
             detail = "、".join(f"{w}×{h}" for w, h in sorted({(s.width, s.height) for s in specs}))
-            self._update(
-                job,
-                message=f"统一规格：{detail} → {target.width}×{target.height}",
-            )
+            self._update(job, message=f"统一规格：{detail} → {target.width}×{target.height}")
 
         self._update(job, stage="clipping", progress=50.0, message="裁剪精彩片段")
         segments = []
-        for idx, (path, result) in enumerate(events_by_video):
-            if not result.events:
+        for idx, (path, meta, plans) in enumerate(plans_by_video):
+            if not plans:
                 continue
             self._update(
                 job,
-                progress=50.0 + 25.0 * idx / len(events_by_video),
+                progress=50.0 + 25.0 * idx / len(plans_by_video),
                 message=f"裁剪第 {idx + 1} 段：{path.name}",
             )
-            rendered = render(
-                path, result.events, cfg.clip,
-                work_dir / "clips" / path.stem, concat=False, target=target,
-            )
-            segments.extend(s.path for s in rendered.segments)
+            seg_dir = work_dir / "clips" / path.stem
+            for j, plan in enumerate(plans):
+                name = f"seg_{j:03d}_{int(plan.start):05d}s.mp4"
+                segments.append(
+                    cut_segment(path, plan, seg_dir / name, cfg.clip,
+                                size=meta.display_size, target=target)
+                )
         if not segments:
             raise JobError("没有生成任何片段")
 
@@ -241,3 +273,74 @@ class JobManager:
 
         meta = probe(output)
         self._update(job, output_path=output, duration_sec=meta.duration_sec)
+
+    # ---------- 锚点来源 ----------
+
+    def _no_anchor_hint(self, job: Job) -> str:
+        if job.anchor == "kills":
+            return ("没有读到右上角的击杀计数变化。可能是观战视角之外的画面、"
+                    "或 HUD 布局不同（可先试命令行 kingclip kills 确认）。")
+        if job.anchor == "score":
+            return "没有读到顶部比分变化。可能不是对局录像，或比分被面板遮挡。"
+        return "没有识别到精彩瞬间。可能这段录屏里没有击杀播报，或 ROI 需要重新校准"
+
+    def _plans_for(self, job: Job, path: Path, cfg, work_dir: Path):
+        """按锚点类型产出一组 ClipPlan。"""
+        from kingclip.video.probe import probe
+
+        if job.anchor == "kills":
+            from kingclip.kill_counter import KillCounterError, scan_kill_counter
+
+            meta = probe(path)
+            try:
+                scan = scan_kill_counter(meta)
+            except KillCounterError as exc:
+                raise JobError(str(exc)) from exc
+            plans = [
+                ClipPlan(
+                    event_type="kill",
+                    event_time=m.timestamp,
+                    start=max(0.0, round(m.timestamp - job.kill_pre, 3)),
+                    end=round(m.timestamp + job.kill_post, 3),
+                    label=f"击杀 K{m.count}",
+                )
+                for m in scan.moments
+            ]
+            self._update(
+                job,
+                message=f"{path.name}：读到 {len(scan.moments)} 次击杀"
+                        f"（计数 {scan.moments[0].count}→{scan.moments[-1].count}，"
+                        f"读取率 {scan.read_ratio:.0%}）",
+            )
+            return plans, meta
+
+        if job.anchor == "score":
+            from kingclip.scoreboard import ScoreboardError, scan_scoreboard
+
+            meta = probe(path)
+            try:
+                scan = scan_scoreboard(meta)
+            except ScoreboardError as exc:
+                raise JobError(str(exc)) from exc
+            plans = [
+                ClipPlan(
+                    event_type="kill",
+                    event_time=m.timestamp,
+                    start=max(0.0, round(m.timestamp - job.kill_pre, 3)),
+                    end=round(m.timestamp + job.kill_post, 3),
+                    label=f"比分 {m.score[0]}vs{m.score[1]}",
+                )
+                for m in scan.marks
+            ]
+            self._update(
+                job,
+                message=f"{path.name}：读到 {len(scan.marks)} 次击杀"
+                        f"（比分 {scan.marks[0].score[0]}vs{scan.marks[0].score[1]}"
+                        f"→{scan.marks[-1].score[0]}vs{scan.marks[-1].score[1]}，"
+                        f"读取率 {scan.read_ratio:.0%}）",
+            )
+            return plans, meta
+
+        # broadcast：播报文字（默认，POV 录屏）
+        result = analyze(path, cfg, output_dir=work_dir / "analyze" / path.stem)
+        return plan_clips(result.events, cfg.clip, result.meta.duration_sec), result.meta

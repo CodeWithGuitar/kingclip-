@@ -12,12 +12,12 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from web.bgm import BgmError, extract_audio
-from web.jobs import MAX_VIDEOS, JobError, JobManager
+from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_WEB_ROOT = BASE_DIR.parent / "web_runs"
@@ -78,9 +78,18 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         videos: list[UploadFile] = File(...),
         bgm_audio: UploadFile | None = File(None),
         bgm_video: UploadFile | None = File(None),
+        anchor: str = Form("broadcast"),
+        kill_pre: float = Form(3.0),
+        kill_post: float = Form(2.0),
     ) -> JSONResponse:
         if len(videos) > MAX_VIDEOS:
             raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
+        if anchor not in ANCHORS:
+            raise HTTPException(400, f"未知的识别方式: {anchor}")
+        if kill_pre < 0 or kill_post < 0:
+            raise HTTPException(400, "左右时长不能为负")
+        if kill_pre + kill_post <= 0:
+            raise HTTPException(400, "左右时长之和必须大于 0")
 
         batch = upload_dir / uuid.uuid4().hex[:12]
         batch.mkdir(parents=True, exist_ok=True)
@@ -98,7 +107,10 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "从参考视频提取"
 
-            job = manager.submit(video_paths, bgm_path, bgm_source)
+            job = manager.submit(
+                video_paths, bgm_path, bgm_source,
+                anchor=anchor, kill_pre=kill_pre, kill_post=kill_post,
+            )
             return JSONResponse(job.snapshot(), status_code=202)
         except (JobError, BgmError) as exc:
             shutil.rmtree(batch, ignore_errors=True)
