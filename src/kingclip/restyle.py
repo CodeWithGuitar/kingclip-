@@ -250,6 +250,7 @@ def slice_by_rhythm(
     min_shot: float = 0.45,
     min_gap: float = 0.25,
     snap_tolerance: float | None = None,
+    tail_slack: float = 0.25,
 ) -> list[Slice]:
     """按参考的镜头时长「形状」切，总长由素材决定。
 
@@ -266,6 +267,9 @@ def slice_by_rhythm(
     模板只决定"想切多长"，真实切点还要被槽位和素材尾巴夹一次，
     提前吸附的结果到这一步全被打乱（实测吸附率 0%）。所以按**输出时间轴上的
     累计边界**去够最近的节拍。
+
+    `tail_slack` 是尾部溢出余量：吸附值超出窗口剩余又无法前移起点时
+    （典型是窗口第一刀），允许最多多取这几秒画面把切点踩上拍。默认 0.25s。
     """
     if not spans or not pattern:
         return []
@@ -315,6 +319,7 @@ def slice_by_rhythm(
         pi += k
 
         cursor = round(span.start, 3)
+        last_end = cursor  # 本窗口内上一刀的结束位置（不含间隙），前移时不能越过它
         for want in wants:
             remaining = round(span.end - cursor, 3)
             if remaining < min_shot:
@@ -328,9 +333,23 @@ def slice_by_rhythm(
                 target = out_cursor + take
                 nearest = float(beat_arr[int(np.argmin(np.abs(beat_arr - target)))])
                 snapped = round(nearest - out_cursor, 3)
-                # 只接受落在「本段剩余」范围内的吸附值，否则会切到不存在的画面
-                if abs(nearest - target) <= snap_tolerance and min_shot <= snapped <= remaining:
-                    take = snapped
+                if abs(nearest - target) <= snap_tolerance and snapped >= min_shot:
+                    if snapped <= remaining:
+                        take = snapped
+                    else:
+                        # 吸附过头分两种情况，都不能直接放弃（缺陷 #14 回归）：
+                        # 1) 窗口里还有余量 → 起点前移，但不得压到上一刀；
+                        # 2) 窗口第一刀/余量不够 → 允许尾部少量超出窗口。
+                        # 收边后窗口变短，情况 2 变多；实测 4 个漏踩的切点
+                        # 离拍只有 0.08~0.15s，多取这一点画面就能踩上，
+                        # 比放弃吸附、掉 5 个百分点踩拍划算。
+                        shifted = round(span.end - snapped, 3)
+                        if shifted >= last_end:
+                            cursor = shifted
+                            take = snapped
+                        elif snapped - remaining <= tail_slack:
+                            take = snapped
+                        # 超出太多就放弃：再硬吸会把大量平静尾巴剪回来
 
             if take < min_shot:
                 break
@@ -339,8 +358,9 @@ def slice_by_rhythm(
             )
             total += take
             out_cursor = round(out_cursor + take, 3)
+            last_end = round(cursor + take, 3)
             # 下一刀从跳切间隙之后开始：没有间隙就拼成了连续画面，观众看不到"切"
-            cursor = round(cursor + take + (min_gap if k > 1 else 0.0), 3)
+            cursor = round(last_end + (min_gap if k > 1 else 0.0), 3)
             if k == 1:
                 break
 

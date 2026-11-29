@@ -348,6 +348,42 @@ def test_rhythm_beats_extended_beyond_reference_length():
     assert beat_alignment(slices, extended) >= 0.8
 
 
+def test_snap_shifts_start_when_nearest_beat_overshoots_window():
+    """回归用例：窗口末尾够不到最近的拍时，前移起点而不是放弃吸附。
+
+    诊断数据：收边前 19 刀里 3 次因 `snapped > remaining` 被拒，
+    收边后涨到 6 次，踩拍 84%→79%。这正是缺陷 #14 的回归。
+    """
+    beats = _grid(0.5, 30)
+    span = SourceSpan(V, 0.0, 4.0)
+    slices = slice_by_rhythm([span], [1.875, 1.875], beats=beats)
+    assert beat_alignment(slices, beats) == 1.0
+    # 前移可以缩小跳切间隙，但绝不能压到上一刀的画面
+    assert slices[1].start >= slices[0].end - 1e-6
+
+
+def test_snap_allows_small_tail_overflow_on_first_slice():
+    """第一刀无法前移起点时，允许尾部少量超出窗口，把切点踩到拍上。
+
+    真实素材里 4 个漏踩切点离拍只有 0.08~0.15s，全卡在这个分支。
+    """
+    beats = [round(0.124 + i * 0.5, 3) for i in range(30)]
+    slices = slice_by_rhythm([SourceSpan(V, 0.0, 2.5)], [4.0], beats=beats)
+    assert len(slices) == 1
+    assert slices[0].duration == 2.624
+    assert beat_alignment(slices, beats) == 1.0
+
+
+def test_snap_never_overlaps_previous_slice():
+    """前移有硬边界：宁可放弃一次吸附，也不能让两刀在源素材上重叠。"""
+    beats = _grid(0.37, 80)
+    spans = [SourceSpan(V, 0.0, 9.17), SourceSpan(V, 20.0, 27.0)]
+    slices = slice_by_rhythm(spans, PATTERN, beats=beats)
+    assert len(slices) > 1
+    for prev, nxt in zip(slices, slices[1:], strict=False):
+        assert nxt.start >= prev.end - 1e-6
+
+
 def test_rhythm_without_beats_still_slices():
     slices = slice_by_rhythm([SourceSpan(V, 0.0, 5.0)], PATTERN)
     assert slices
