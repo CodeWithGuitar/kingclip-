@@ -373,6 +373,89 @@ def cmd_web(args) -> int:
     return 0
 
 
+def cmd_style(args) -> int:
+    from kingclip.style import StyleError, analyze_style, summarize
+
+    try:
+        profile = analyze_style(args.video, sample_fps=args.sample_fps)
+    except StyleError as exc:
+        print(f"分析失败: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(profile.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print()
+        print("── 参考视频风格 ────────────────────────────────────")
+        for line in summarize(profile).splitlines():
+            print(f"  {line}")
+        print(f"  切点：{', '.join(f'{t:.2f}s' for t in profile.cut_points[:12])}"
+              f"{' …' if len(profile.cut_points) > 12 else ''}")
+
+    out = args.out or f"out/style/{Path(args.video).stem}.style.json"
+    profile.to_json(out)
+    print(f"\n  已保存 {out}")
+    return 0
+
+
+def cmd_restyle(args) -> int:
+    from kingclip.config import load_pipeline_config
+    from kingclip.pipeline import analyze
+    from kingclip.restyle import (
+        RestyleError,
+        build_spans,
+        reference_durations,
+        render_restyle,
+        slice_by_durations,
+        verify,
+    )
+    from kingclip.style import StyleProfile
+
+    profile = StyleProfile.from_json(args.style)
+    durations = reference_durations(profile, skip_tail=not args.keep_tail)
+    if not durations:
+        print("参考样式里没有镜头信息，请先跑 kingclip style", file=sys.stderr)
+        return 2
+
+    cfg = load_pipeline_config(args.config)
+    all_spans = []
+    for video in args.videos:
+        result = analyze(video, cfg, output_dir=f"out/{Path(video).stem}")
+        spans = build_spans(
+            Path(video), result.meta.duration_sec, result.events,
+            pre=args.pre, post=args.post,
+        )
+        if not spans:
+            print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
+        all_spans.extend(spans)
+
+    if not all_spans:
+        print("所有素材都没有识别到高光，无法重组", file=sys.stderr)
+        return 2
+
+    slices = slice_by_durations(all_spans, durations, max_slices=args.max_slices)
+    try:
+        result = render_restyle(slices, cfg.clip, args.out or "out/restyled")
+    except RestyleError as exc:
+        print(f"重组失败: {exc}", file=sys.stderr)
+        return 2
+
+    print()
+    print("── 重组结果 ────────────────────────────────────────")
+    print(f"  参考镜头 {len(durations)} 个 → 实际切出 {len(slices)} 段")
+    print(f"  成片      {result.output_path}")
+    print(f"  时长      {result.total_duration:.2f}s（参考 {sum(durations):.2f}s）")
+    problems = verify(result, sum(durations))
+    if problems:
+        print("  ⚠ " + "；".join(problems))
+    else:
+        print("  校验通过：时长贴合参考、切点误差与音轨正常")
+
+    if args.json:
+        print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
     parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
@@ -447,6 +530,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_clip)
+
+    p = sub.add_parser("style", help="分析参考视频的剪辑节奏（切点/镜头时长/BPM）")
+    p.add_argument("video")
+    p.add_argument("-o", "--out", help="样式文件输出路径")
+    p.add_argument("--sample-fps", type=float, default=8.0, help="切点检测的采样帧率")
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.set_defaults(func=cmd_style)
+
+    p = sub.add_parser("restyle", help="按参考视频的节奏重组自己的素材")
+    p.add_argument("videos", nargs="+", help="自己的录屏（可多段）")
+    p.add_argument("--style", required=True, help="参考样式 JSON（kingclip style 产出）")
+    p.add_argument("-o", "--out", help="输出目录")
+    p.add_argument("--pre", type=float, default=4.0, help="高光前保留秒数")
+    p.add_argument("--post", type=float, default=3.0, help="高光后保留秒数")
+    p.add_argument("--max-slices", type=int, default=0, help="最多切几段")
+    p.add_argument("--keep-tail", action="store_true", help="保留参考视频最后一个镜头")
+    p.add_argument("--json", action="store_true", help="额外输出 JSON")
+    p.add_argument("-c", "--config")
+    p.set_defaults(func=cmd_restyle)
 
     p = sub.add_parser("web", help="启动图形界面（上传/剪辑/预览/导出）")
     p.add_argument("--port", type=int, default=8000)

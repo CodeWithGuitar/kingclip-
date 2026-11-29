@@ -55,6 +55,8 @@ src/kingclip/
 ├─ clip.py            plan_clips / render / verify（V0.2 裁剪与拼接）
 ├─ subtitle.py        build_ass（ASS 字幕，交给 libass 渲染）
 ├─ conform.py         多规格归一：目标规格选择 + 缩放补边滤镜
+├─ style.py           参考视频风格分析：切点 / 镜头时长 / BPM / 节拍
+├─ restyle.py         按参考节奏重组素材（跳切、1 目标 = 1 镜头）
 └─ testing/
    └─ synth.py        build_video(...) 合成时间轴已知的测试视频
 ```

@@ -150,6 +150,24 @@ python -m uvicorn web.app:app --host 127.0.0.1 --port 8000
 - 多段视频规格不一致时自动统一（缩放+补黑边，不裁画面），但画幅差异越大黑边越宽
 - 成片保存在 `web_runs/jobs/` 下，不会自动清理
 
+## 参考风格重组（实验性）
+
+照着一段「剪得好」的参考视频的节奏，剪自己的素材。
+
+```bash
+# 1. 拆参考视频的剪辑语法（切点 / 镜头时长 / BPM / 节拍）
+python -m kingclip style data/ref.mp4
+
+# 2. 按这个节奏重组自己的录屏
+python -m kingclip restyle data/my_match.mp4 --style out/style/ref.style.json
+```
+
+产出 `out/restyled/restyled.mp4`。参考视频有几个镜头，成片就有几个镜头。
+
+**当前只做节奏层**：切点位置、镜头长度、卡点。变速、转场、特效是第二层，尚未实现。
+切点检测在「硬切明显」的素材上准确（合成样本 7/7 精确命中），
+在画面高度相似的游戏录屏上会偏保守，需要真实参考视频来调阈值。
+
 ## 评估（算准确率）
 
 ```bash
