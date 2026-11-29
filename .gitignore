@@ -53,3 +53,6 @@ tmp/
 
 # WorkBuddy 本地记忆（不属于产品代码）
 .workbuddy/
+
+# Web demo 运行产物
+web_runs/

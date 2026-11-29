@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KingClip · 王者荣耀高光自动剪辑</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">K</span>
+    <div>
+      <h1>KingClip</h1>
+      <p>上传横屏录屏，自动剪出高光片段</p>
+    </div>
+  </div>
+  <div class="badge">Demo · 本地运行</div>
+</header>
+
+<main>
+  <!-- 第一步：上传视频 -->
+  <section class="card" id="step-upload">
+    <div class="card-head">
+      <h2><span class="num">1</span> 选择录屏</h2>
+      <span class="hint">支持多段，最多 8 段；需为横屏</span>
+    </div>
+
+    <label class="dropzone" id="dropzone" for="video-input">
+      <input type="file" id="video-input" accept="video/*" multiple hidden />
+      <div class="dz-icon">＋</div>
+      <p class="dz-main">点击选择，或把视频拖到这里</p>
+      <p class="dz-sub">mp4 / mov / mkv · 单个不超过 2GB</p>
+    </label>
+    <ul class="filelist" id="video-list"></ul>
+  </section>
+
+  <!-- 第二步：背景音乐 -->
+  <section class="card" id="step-bgm">
+    <div class="card-head">
+      <h2><span class="num">2</span> 背景音乐</h2>
+      <span class="hint">不内置任何音乐素材，避免版权问题</span>
+    </div>
+
+    <div class="options">
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="none" checked />
+        <div>
+          <strong>不加音乐</strong>
+          <span>只保留游戏原声</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="audio" />
+        <div>
+          <strong>上传音乐文件</strong>
+          <span>mp3 / m4a / wav 等</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="video" />
+        <div>
+          <strong>从参考视频提取</strong>
+          <span>上传一段带音乐的视频，自动抽音轨</span>
+        </div>
+      </label>
+    </div>
+
+    <div class="sub-upload" id="bgm-audio-box">
+      <input type="file" id="bgm-audio" accept="audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg" hidden />
+      <button class="ghost" type="button" data-target="bgm-audio">选择音乐文件</button>
+      <span class="picked" id="bgm-audio-name">未选择</span>
+    </div>
+
+    <div class="sub-upload" id="bgm-video-box">
+      <input type="file" id="bgm-video" accept="video/*" hidden />
+      <button class="ghost" type="button" data-target="bgm-video">选择参考视频</button>
+      <span class="picked" id="bgm-video-name">未选择</span>
+    </div>
+  </section>
+
+  <!-- 操作 -->
+  <div class="actions">
+    <button id="start-btn" class="primary" disabled>开始剪辑</button>
+    <span class="status" id="status-text"></span>
+  </div>
+
+  <!-- 进度 -->
+  <section class="card hidden" id="step-progress">
+    <div class="card-head">
+      <h2><span class="num">3</span> 处理进度</h2>
+      <span class="stage" id="stage-label">排队中</span>
+    </div>
+    <div class="progress"><div class="bar" id="progress-bar"></div></div>
+    <p class="muted" id="progress-msg"></p>
+    <ul class="cliplist" id="clip-list"></ul>
+  </section>
+
+  <!-- 结果 -->
+  <section class="card hidden" id="step-result">
+    <div class="card-head">
+      <h2><span class="num">4</span> 成片预览</h2>
+      <span class="hint" id="result-meta"></span>
+    </div>
+    <video id="result-video" controls playsinline preload="metadata"></video>
+    <div class="result-actions">
+      <a id="download-link" class="primary" download>导出视频</a>
+      <a id="open-link" class="ghost" target="_blank" rel="noopener">新窗口打开</a>
+    </div>
+    <p class="muted small">成片保存在本地 <code>web_runs/jobs/</code> 下，关闭页面不会丢。</p>
+  </section>
+
+  <section class="card hidden" id="step-error">
+    <div class="card-head"><h2>出错了</h2></div>
+    <p class="error" id="error-text"></p>
+    <p class="muted small">常见原因：录屏里没有击杀播报、ROI 未校准、多段视频分辨率不一致。</p>
+  </section>
+</main>
+
+<footer>
+  <span>KingClip Demo · 识别与剪辑在本机完成，视频不上传云端</span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

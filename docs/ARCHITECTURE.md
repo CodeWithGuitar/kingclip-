@@ -24,6 +24,15 @@ CLI 先跑通，未来的 Worker 与 FastAPI 只是它的调用方。这样 V0.1
 ## 2. 模块与接口
 
 ```
+web/                         # Demo 外壳（不参与引擎逻辑）
+├─ app.py                    FastAPI 路由：上传 / 任务 / 预览 / 下载
+├─ jobs.py                   任务队列（单 worker）、状态机、编排
+├─ bgm.py                    音轨提取与混音
+└─ static/                   index.html / app.js / style.css（无构建链）
+```
+
+
+```
 src/kingclip/
 ├─ config.py          PipelineConfig / RoiProfile / KeywordsConfig（Pydantic 校验）
 ├─ cli.py             argparse 入口

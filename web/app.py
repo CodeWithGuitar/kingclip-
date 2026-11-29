@@ -1,0 +1,147 @@
+"""KingClip Web Demo —— FastAPI 后端。
+
+为什么是本地服务而不是纯网页：
+识别依赖 FFmpeg 二进制、onnxruntime 和中文字体，浏览器里跑不动。
+所以 demo 的形态是「本地起一个服务 + 打开一个页面」，
+这也正好是未来 V0.4 SaaS 的最小原型（分析层完全不用改）。
+"""
+
+from __future__ import annotations
+
+import shutil
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from web.bgm import BgmError, extract_audio
+from web.jobs import MAX_VIDEOS, JobError, JobManager
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_WEB_ROOT = BASE_DIR.parent / "web_runs"
+
+VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v"}
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
+MAX_FILE_MB = 2048
+
+
+def _safe_name(filename: str, allowed: set[str]) -> str:
+    """保留原始文件名（用户要能对上号），只用短 uuid 前缀避免同名覆盖。
+
+    只取 basename 并剔除路径分隔符，防止 ../ 之类的路径穿越。
+    """
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in allowed:
+        raise HTTPException(400, f"不支持的文件类型: {suffix or '未知'}")
+    stem = Path(filename or "file").stem
+    stem = "".join(ch for ch in stem if ch not in '\\/:*?"<>|').strip()[:40] or "video"
+    return f"{uuid.uuid4().hex[:6]}_{stem}{suffix}"
+
+
+async def _save_upload(upload: UploadFile, target_dir: Path, allowed: set[str]) -> Path:
+    name = _safe_name(upload.filename or "", allowed)
+    target = target_dir / name
+    size = 0
+    with target.open("wb") as fh:
+        while chunk := await upload.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_FILE_MB * 1024 * 1024:
+                fh.close()
+                target.unlink(missing_ok=True)
+                raise HTTPException(413, f"单个文件超过 {MAX_FILE_MB}MB")
+            fh.write(chunk)
+    if size == 0:
+        target.unlink(missing_ok=True)
+        raise HTTPException(400, "上传的文件是空的")
+    return target
+
+
+def create_app(web_root: Path | None = None) -> FastAPI:
+    root = Path(web_root) if web_root else DEFAULT_WEB_ROOT
+    upload_dir = root / "uploads"
+    output_dir = root / "jobs"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    manager = JobManager(output_dir)
+    app = FastAPI(title="KingClip Demo", version="0.1.0")
+    app.state.manager = manager
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"ok": True, "service": "kingclip-demo"}
+
+    @app.post("/api/jobs")
+    async def create_job(
+        videos: list[UploadFile] = File(...),
+        bgm_audio: UploadFile | None = File(None),
+        bgm_video: UploadFile | None = File(None),
+    ) -> JSONResponse:
+        if len(videos) > MAX_VIDEOS:
+            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
+
+        batch = upload_dir / uuid.uuid4().hex[:12]
+        batch.mkdir(parents=True, exist_ok=True)
+        try:
+            video_paths = [await _save_upload(u, batch, VIDEO_SUFFIXES) for u in videos]
+
+            bgm_path: Path | None = None
+            bgm_source = ""
+            if bgm_audio is not None and bgm_audio.filename:
+                raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES)
+                bgm_path = extract_audio(raw, batch / "bgm.m4a")
+                bgm_source = "自定义音频"
+            elif bgm_video is not None and bgm_video.filename:
+                raw = await _save_upload(bgm_video, batch, VIDEO_SUFFIXES)
+                bgm_path = extract_audio(raw, batch / "bgm.m4a")
+                bgm_source = "从参考视频提取"
+
+            job = manager.submit(video_paths, bgm_path, bgm_source)
+            return JSONResponse(job.snapshot(), status_code=202)
+        except (JobError, BgmError) as exc:
+            shutil.rmtree(batch, ignore_errors=True)
+            raise HTTPException(400, str(exc)) from exc
+        except HTTPException:
+            shutil.rmtree(batch, ignore_errors=True)
+            raise
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str) -> dict:
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(404, "任务不存在")
+        return job.snapshot()
+
+    @app.get("/api/jobs/{job_id}/video")
+    def get_video(job_id: str) -> FileResponse:
+        job = manager.get(job_id)
+        if job is None or job.output_path is None:
+            raise HTTPException(404, "成片还没准备好")
+        if not job.output_path.exists():
+            raise HTTPException(410, "成片文件已被清理")
+        return FileResponse(
+            job.output_path,
+            media_type="video/mp4",
+            filename=f"kingclip_{job_id}.mp4",
+            content_disposition_type="inline",
+        )
+
+    @app.get("/api/jobs/{job_id}/download")
+    def download(job_id: str) -> FileResponse:
+        job = manager.get(job_id)
+        if job is None or job.output_path is None or not job.output_path.exists():
+            raise HTTPException(404, "成片还没准备好")
+        return FileResponse(
+            job.output_path,
+            media_type="video/mp4",
+            filename=f"kingclip_{job_id}.mp4",
+            content_disposition_type="attachment",
+        )
+
+    app.mount("/", StaticFiles(directory=BASE_DIR / "static", html=True), name="static")
+    return app
+
+
+app = create_app()
