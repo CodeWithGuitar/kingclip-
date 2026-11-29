@@ -124,6 +124,31 @@ def _expand_spans(spans: list[SourceSpan], needed: int, min_chunk: float = 1.0) 
     return work
 
 
+def _stagger(spans: list[SourceSpan]) -> list[SourceSpan]:
+    """把素材段交错排列，让相邻镜头在原始素材里相距足够远。
+
+    只把长段对半拆开还不够：拆出来的两半在时间上首尾相连，
+    按顺序取仍然是连续画面，观众依然看不到"切"。必须交错。
+    """
+    total = len(spans)
+    if total <= 2:
+        return list(spans)
+
+    stride = max(1, total // 2)
+    used = [False] * total
+    ordered: list[SourceSpan] = []
+    cursor = 0
+    for _ in range(total):
+        ordered.append(spans[cursor])
+        used[cursor] = True
+        if all(used):
+            break
+        cursor = (cursor + stride) % total
+        while used[cursor]:
+            cursor = (cursor + 1) % total
+    return ordered
+
+
 def slice_by_durations(
     spans: list[SourceSpan],
     durations: list[float],
@@ -133,14 +158,16 @@ def slice_by_durations(
 ) -> list[Slice]:
     """按给定时长序列切片段。
 
-    jump=True（默认）：相邻镜头尽量来自**不同的素材段**，形成真实的跳切。
-    连续取同一段会拼成一条无缝画面，观众感受不到节奏——这是照搬参考节奏的前提。
+    jump=True（默认）：相邻镜头尽量来自**相距较远**的素材位置，形成真实的跳切。
+    连续取同一段会拼成一条无缝画面，观众感受不到节奏——这是闭环验证发现的问题。
     """
     if not spans or not durations:
         return []
 
     targets = durations[:max_slices] if max_slices else durations
     work = _expand_spans(spans, len(targets)) if jump else list(spans)
+    if jump:
+        work = _stagger(work)
 
     slices: list[Slice] = []
     used = [0.0] * len(work)

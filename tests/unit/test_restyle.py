@@ -122,6 +122,18 @@ def test_slice_durations_are_positive():
         assert piece.duration > 0
 
 
+def test_adjacent_slices_are_far_apart_in_source():
+    """闭环验证发现的问题：只把长段拆开还不够，拆出的两半首尾相连，按序取仍是连续画面。
+
+    这里断言相邻切片在源素材里的距离足够远，否则成片看起来像一整段。
+    """
+    spans = [SourceSpan(V, 0.0, 20.0)]
+    slices = slice_by_durations(spans, [1.0] * 5)
+    starts = [s.start for s in slices]
+    for prev, cur in zip(starts, starts[1:], strict=False):
+        assert abs(cur - prev) > 1.5, f"相邻切片太近，会拼成连续画面: {starts}"
+
+
 def test_no_jump_keeps_contiguous_behaviour():
     spans = [SourceSpan(V, 10.0, 20.0)]
     slices = slice_by_durations(spans, [2.0, 3.0], jump=False)
