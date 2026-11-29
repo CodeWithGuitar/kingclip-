@@ -123,7 +123,9 @@ class SubtitleConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = True
+    # 默认关闭：用户看的是操作本身，屏幕上盖一行"二连击破"只会挡住画面。
+    # 识别在后台跑就够了，不需要向观众展示。
+    enabled: bool = False
     font_name: str = "Microsoft YaHei"
     font_size_ratio: float = Field(default=0.05, gt=0.0, le=0.2)
     outline: float = Field(default=2.5, ge=0.0)

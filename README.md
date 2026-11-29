@@ -165,6 +165,9 @@ python -m kingclip restyle data/my_match.mp4 --style out/style/ref.style.json
 产出 `out/restyled/restyled.mp4`。参考视频有几个镜头，成片就有几个镜头。
 
 默认行为：
+- **不烧字幕**：识别在后台跑，不往画面上盖「二连击破」这类字（用户看的是操作，不是标签）
+- **用运动强度决定每一波的宽度**（`--select motion`，默认）：播报定位置，画面动作量定起止，
+  不再用「固定前 12 秒后 8 秒」把走路也剪进去
 - **背景音乐直接取自参考视频**（`--bgm none` 可关，`--bgm-volume` / `--game-volume` 调音量配比）
 - **切点吸附到节拍网格**（`--no-snap` 可关）——参考视频 86% 的切点在鼓点上，
   不吸附的话只是"时长抄对了"，听着不燃

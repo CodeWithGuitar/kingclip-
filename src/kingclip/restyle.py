@@ -26,6 +26,7 @@ from kingclip.clip import (
 from kingclip.clip import verify as clip_verify
 from kingclip.config import ClipConfig
 from kingclip.detect.dedupe import Event
+from kingclip.motion import expand_around_anchors, motion_curve
 from kingclip.style import StyleProfile
 from kingclip.video.probe import probe
 
@@ -247,6 +248,30 @@ def snap_durations(
         prev = target
 
     return snapped, round(hits / len(boundaries), 3)
+
+
+def build_spans_motion(
+    meta,
+    events: list[Event],
+    *,
+    video: Path | None = None,
+    sample_fps: float = 6.0,
+    pre_max: float = 6.0,
+    post_max: float = 4.0,
+) -> list[SourceSpan]:
+    """用运动强度决定每一波的宽度，而不是固定前后摇。
+
+    锚点仍然是击杀播报（检测可靠），但窗口边界由画面动作量决定：
+    动作落下去就收，动作还在就继续。这样才剪得进"打斗"，剪掉"走路"。
+    """
+    target = Path(video) if video else Path(meta.path)
+    points = motion_curve(meta, sample_fps=sample_fps)
+    if not points:
+        return []
+    windows = expand_around_anchors(
+        points, [e.timestamp for e in events], pre_max=pre_max, post_max=post_max
+    )
+    return [SourceSpan(video=target, start=w.start, end=w.end) for w in windows]
 
 
 def reference_durations(profile: StyleProfile, *, skip_tail: bool = True) -> list[float]:

@@ -404,6 +404,7 @@ def cmd_restyle(args) -> int:
     from kingclip.restyle import (
         RestyleError,
         build_spans,
+        build_spans_motion,
         reference_durations,
         render_restyle,
         slice_by_durations,
@@ -427,10 +428,13 @@ def cmd_restyle(args) -> int:
     all_spans = []
     for video in args.videos:
         result = analyze(video, cfg, output_dir=f"out/{Path(video).stem}")
-        spans = build_spans(
-            Path(video), result.meta.duration_sec, result.events,
-            pre=args.pre, post=args.post,
-        )
+        if args.select == "motion":
+            spans = build_spans_motion(result.meta, result.events, pre_max=args.pre, post_max=args.post)
+        else:
+            spans = build_spans(
+                Path(video), result.meta.duration_sec, result.events,
+                pre=args.pre, post=args.post,
+            )
         if not spans:
             print(f"跳过（未识别到高光）：{video}", file=sys.stderr)
         all_spans.extend(spans)
@@ -571,8 +575,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("videos", nargs="+", help="自己的录屏（可多段）")
     p.add_argument("--style", required=True, help="参考样式 JSON（kingclip style 产出）")
     p.add_argument("-o", "--out", help="输出目录")
-    p.add_argument("--pre", type=float, default=4.0, help="高光前保留秒数")
-    p.add_argument("--post", type=float, default=3.0, help="高光后保留秒数")
+    p.add_argument("--select", choices=["motion", "event"], default="motion",
+                   help="选段方式：motion=按运动强度定宽度（默认），event=固定前后摇")
+    p.add_argument("--pre", type=float, default=6.0, help="向前最多保留秒数")
+    p.add_argument("--post", type=float, default=4.0, help="向后最多保留秒数")
     p.add_argument("--max-slices", type=int, default=0, help="最多切几段")
     p.add_argument("--keep-tail", action="store_true", help="保留参考视频最后一个镜头")
     p.add_argument("--bgm", choices=["reference", "none"], default="reference",

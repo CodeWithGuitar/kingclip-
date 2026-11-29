@@ -46,8 +46,8 @@ clip:
   preset: veryfast
   audio_bitrate: 128k
   max_bitrate: 8M             # 码率上限：1080p60 游戏画面只靠 CRF 会到 15~20Mbps，无法分享
-  subtitle:                   # 片段字幕（V0.3 第一步）
-    enabled: true
+  subtitle:                   # 片段字幕（默认关闭：不要往画面上盖字，观众不想看）
+    enabled: false
     # ⚠️ 微软雅黑仅本机预览可用，不可随产品分发（微软商业授权）。
     #    正式出片请换思源黑体 / Noto Sans SC（SIL OFL 1.1），见 docs/LICENSES.md。
     font_name: Microsoft YaHei
