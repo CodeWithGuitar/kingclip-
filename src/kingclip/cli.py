@@ -507,6 +507,7 @@ def cmd_restyle(args) -> int:
     from kingclip.pipeline import analyze
     from kingclip.restyle import (
         RestyleError,
+        apply_slow_copy,
         beat_alignment,
         build_spans,
         extend_beats,
@@ -637,6 +638,11 @@ def cmd_restyle(args) -> int:
         print("切不出任何片段：素材时间太短或预算太小", file=sys.stderr)
         return 2
 
+    slow_count = 0
+    if args.slow_copy:
+        slices = apply_slow_copy(slices, profile)
+        slow_count = sum(1 for s in slices if s.speed > 1.0)
+
     bgm_path = None
     out_root = args.out or "out/restyled"
     if args.bgm == "reference":
@@ -694,6 +700,8 @@ def cmd_restyle(args) -> int:
     if profile.beat_times:
         print(f"  卡点      实测切点踩拍 {alignment:.0%}（参考自身 {profile.beat_aligned_ratio:.0%}）")
     print(f"  背景音乐  {'参考视频原声' if bgm_path else '无（仅游戏原声）'}")
+    if args.slow_copy:
+        print(f"  慢动作    {slow_count} 刀复制倍率（共 {len(profile.slow_segments)} 段疑似）")
 
     problems = verify(result, planned)
     if problems:
@@ -828,6 +836,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--score-fps", type=float, default=2.0, help="比分扫描帧率（默认 2.0）")
     p.add_argument("--score-max-frames", type=int, default=0,
                    help="比分扫描最多几帧，0=全片（大素材调试用）")
+    p.add_argument("--slow-copy", action="store_true",
+                   help="复制参考视频里疑似慢动作的倍率到对应镜头（成片总时长不变）")
     p.add_argument("--json", action="store_true", help="额外输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_restyle)

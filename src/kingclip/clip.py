@@ -216,19 +216,27 @@ def cut_segment(
     config: ClipConfig,
     size: tuple[int, int] | None = None,
     target: VideoSpec | None = None,
+    speed: float = 1.0,
 ) -> Path:
     """裁剪单个片段。重新编码以保证切点精确、且各片段参数一致（便于无损拼接）。
 
     target 不为空时，在同一次编码里完成规格归一（缩放 + 补边），避免二次转码。
     字幕通过独立的 .ass 文件挂载：FFmpeg 在 cwd 下按文件名查找，
     从而绕开 Windows 盘符在 filter 参数里的转义地狱。
+
+    speed>1 时做慢动作：输入端只取 `duration/speed` 秒画面，再用 setpts 拉长到
+    `duration` 秒输出，**成片时长不变**（音频用 atempo 同步放慢）。
+    atempo 合法范围是 0.5~2.0，所以倍率上限夹在 2.0。
     """
     out_path = out_path.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     video_abs = str(Path(video).resolve())
+    speed = max(1.0, min(2.0, speed))
 
     filters: list[str] = []
     work_dir: Path | None = None
+    if speed > 1.0:
+        filters.append(f"setpts={speed:.3f}*PTS")
 
     final_size = size
     if target is not None:
@@ -262,6 +270,7 @@ def cut_segment(
             work_dir = out_path.parent
 
     filter_args: list[str] = ["-vf", ",".join(filters)] if filters else []
+    audio_args: list[str] = ["-af", f"atempo={1.0 / speed:.3f}"] if speed > 1.0 else []
 
     rate_args: list[str] = []
     if config.max_bitrate.strip():
@@ -269,14 +278,26 @@ def cut_segment(
             "-maxrate", config.max_bitrate.strip(),
             "-bufsize", _double_bitrate(config.max_bitrate),
         ]
+    if speed > 1.0:
+        # 慢动作：-t 放在 -i 前面是"输入读多少秒"；setpts 之后输出恢复到 plan.duration
+        seek_args = [
+            "-ss", f"{plan.start:.3f}",
+            "-t", f"{plan.duration / speed:.3f}",
+        ]
+        out_args: list[str] = []
+    else:
+        # 输入端 seek + 重编码 = 精确切点；输出端 seek 会从关键帧开始，误差可达数秒
+        seek_args = ["-ss", f"{plan.start:.3f}"]
+        out_args = ["-t", f"{plan.duration:.3f}"]
+
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-        # 输入端 seek + 重编码 = 精确切点；输出端 seek 会从关键帧开始，误差可达数秒
-        "-ss", f"{plan.start:.3f}",
+        *seek_args,
         "-i", video_abs,
-        "-t", f"{plan.duration:.3f}",
+        *out_args,
         "-map", "0:v:0", "-map", "0:a?",
         *filter_args,
+        *audio_args,
         "-c:v", "libx264", "-preset", config.preset, "-crf", str(config.crf),
         *rate_args,
         "-pix_fmt", "yuv420p",

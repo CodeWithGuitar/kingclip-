@@ -5,6 +5,9 @@
 
 注意：合成样本只能验证**逻辑正确性**，不能代表真实录屏的识别准确率。
 真实准确率必须在真人录屏 + 人工标注上测。
+
+另有 `build_speed_reference()` 生成带明确慢动作段的参考视频，
+用于验证慢动作检测与复制的逻辑（同样不代表真实素材效果）。
 """
 
 from __future__ import annotations
@@ -136,6 +139,80 @@ def build_video(
         "events": [
             {"start": e.start, "end": e.end, "text": e.text, "event_type": e.event_type}
             for e in events
+        ],
+    }
+    (out.parent / f"{out.stem}.truth.json").write_text(
+        json.dumps(truth, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return truth
+
+
+def build_speed_reference(
+    out_path: str | Path,
+    *,
+    width: int = 640,
+    height: int = 360,
+    # 12fps 与检测器的默认采样率一致，否则「每 2 帧重复」会被跨帧采样抹平
+    fps: int = 12,
+    normal_sec: float = 4.0,
+    slow_sec: float = 4.0,
+    tail_sec: float = 4.0,
+    factor: int = 2,
+    crf: int = 20,
+) -> dict:
+    """生成带明确慢动作段的合成参考视频（时间轴完全已知）。
+
+    慢动作的实现是「每 factor 帧复用同一位置」——这正是慢放靠重复帧拉长动作的
+    本质。合成帧差为 0 或很小，检测算法应当能稳定找到这段。
+    真值写进 `<stem>.truth.json`，包含 slow_segments 的起止与倍率。
+    """
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n1 = int(round(normal_sec * fps))
+    n2 = int(round((normal_sec + slow_sec) * fps))
+    total = n2 + int(round(tail_sec * fps))
+
+    bg = Image.fromarray(_background(width, height))
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+        "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf),
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    if proc.stdin is None:
+        raise RuntimeError("ffmpeg 管道不可用")
+    try:
+        for idx in range(total):
+            if idx < n1:
+                eff = idx
+            elif idx < n2:
+                eff = n1 + (idx - n1) // factor
+            else:
+                eff = n2 + (idx - n2)
+            x = 20 + int(eff * 5) % (width - 100)
+            frame = bg.copy()
+            draw = ImageDraw.Draw(frame)
+            y = height // 2
+            draw.rectangle([x, y - 25, x + 60, y + 25], fill=(235, 70, 70))
+            proc.stdin.write(np.asarray(frame, dtype=np.uint8).tobytes())
+    finally:
+        proc.stdin.close()
+        proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg 生成慢动作参考失败，returncode={proc.returncode}")
+
+    truth = {
+        "video": str(out),
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "duration": round(total / fps, 3),
+        "slow_segments": [
+            {"start": round(normal_sec, 3),
+             "end": round(normal_sec + slow_sec, 3),
+             "factor": float(factor)}
         ],
     }
     (out.parent / f"{out.stem}.truth.json").write_text(

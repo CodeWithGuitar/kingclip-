@@ -7,9 +7,11 @@ import json
 import pytest
 
 from kingclip.style import (
+    SlowSegment,
     StyleProfile,
     _beat_alignment,
     beat_grid,
+    detect_slow_motion,
     summarize,
 )
 
@@ -123,3 +125,44 @@ def test_beat_grid_falls_back_to_median_shot():
 def test_beat_grid_empty_profile():
     p = make(beat_times=[], shot_durations=[])
     assert beat_grid(p) == []
+
+
+# ---------- 慢动作检测 ----------
+
+
+def _diffs(normal: list[float], slow: list[float]) -> list[tuple[float, float]]:
+    values = normal + slow + normal
+    return [(round(i / 12.0, 3), v) for i, v in enumerate(values)]
+
+
+def test_detect_slow_motion_finds_repeated_segment():
+    # 2~5s 每两帧重复一次 → 重复率 50%，倍率应估成 2.0
+    diffs = _diffs([12.0] * 24, [0.0, 12.0] * 18, )
+    segs = detect_slow_motion(diffs)
+    assert len(segs) == 1
+    assert segs[0].start < 3.0
+    assert segs[0].end > 4.0
+    assert segs[0].factor == pytest.approx(2.0)
+
+
+def test_detect_slow_motion_ignores_normal_motion():
+    assert detect_slow_motion(_diffs([15.0] * 24, [12.0] * 36)) == []
+
+
+def test_detect_slow_motion_drops_too_short_segment():
+    diffs = _diffs([12.0] * 24, [0.0, 12.0] * 3)
+    assert detect_slow_motion(diffs, min_duration=1.2) == []
+
+
+def test_detect_slow_motion_empty_input():
+    assert detect_slow_motion([]) == []
+
+
+def test_style_profile_slow_segments_roundtrip(tmp_path):
+    p = make(slow_segments=[SlowSegment(2.0, 5.0, 2.0)])
+    path = tmp_path / "style.json"
+    p.to_json(path)
+    loaded = StyleProfile.from_json(path)
+    assert len(loaded.slow_segments) == 1
+    assert loaded.slow_segments[0].factor == pytest.approx(2.0)
+    assert loaded.as_dict()["slow_segments"][0]["start"] == 2.0

@@ -9,7 +9,9 @@ import pytest
 from kingclip.detect.dedupe import Event
 from kingclip.restyle import (
     RestyleError,
+    Slice,
     SourceSpan,
+    apply_slow_copy,
     beat_alignment,
     build_spans,
     extend_beats,
@@ -18,7 +20,7 @@ from kingclip.restyle import (
     slice_by_rhythm,
     snap_durations,
 )
-from kingclip.style import StyleProfile
+from kingclip.style import SlowSegment, StyleProfile
 
 
 def ev(t: float) -> Event:
@@ -392,3 +394,47 @@ def test_rhythm_without_beats_still_slices():
 def test_beat_alignment_zero_without_beats():
     slices = slice_by_rhythm([SourceSpan(V, 0.0, 5.0)], PATTERN)
     assert beat_alignment(slices, []) == 0.0
+
+
+# ---------- 慢动作复制 ----------
+
+
+def test_apply_slow_copy_marks_matching_shot_only():
+    profile = StyleProfile(
+        source="ref.mp4",
+        duration=9.0,
+        fps=30.0,
+        cut_points=[3.0, 6.0],
+        shot_durations=[3.0, 3.0, 3.0],
+        slow_segments=[SlowSegment(3.0, 6.0, 2.0)],
+    )
+    slices = [
+        Slice(V, 0.0, 1.0, ref_shot_index=0),
+        Slice(V, 2.0, 1.0, ref_shot_index=1),
+        Slice(V, 4.0, 1.0, ref_shot_index=2),
+    ]
+    out = apply_slow_copy(slices, profile)
+    assert [s.speed for s in out] == [1.0, 2.0, 1.0]
+    assert [s.duration for s in out] == [1.0, 1.0, 1.0]  # 时长不变
+
+
+def test_apply_slow_copy_noop_without_profile_segments():
+    profile = StyleProfile(source="ref.mp4", duration=9.0, fps=30.0)
+    slices = [Slice(V, 0.0, 1.0, ref_shot_index=0)]
+    assert apply_slow_copy(slices, profile) == slices
+
+
+def test_apply_slow_copy_handles_partial_overlap():
+    profile = StyleProfile(
+        source="ref.mp4",
+        duration=9.0,
+        fps=30.0,
+        cut_points=[3.0, 6.0],
+        shot_durations=[3.0, 3.0, 3.0],
+        slow_segments=[SlowSegment(2.5, 3.5, 1.8)],  # 只压到两个镜头边界
+    )
+    out = apply_slow_copy(
+        [Slice(V, 0.0, 1.0, ref_shot_index=0), Slice(V, 2.0, 1.0, ref_shot_index=1)],
+        profile,
+    )
+    assert [s.speed for s in out] == [1.8, 1.8]

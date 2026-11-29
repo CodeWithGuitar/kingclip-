@@ -6,13 +6,14 @@
 - **copy**：参考几个镜头就切几刀，总长等于参考总长。素材比参考多时会把好画面丢掉，
   保留它只是为了兼容旧结果。
 
-不做的事（不要假装做了）：变速、转场、特效 —— 它们需要第二层处理，
-本模块只解决「节奏像不像」。
+变速（慢动作）只在 `--slow-copy` 时做：把参考视频里疑似慢动作段的倍率
+复制到对应镜头，取一半源画面放慢到原时长，成片总时长不变。
+转场、特效不做（不要假装做了）。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,10 @@ class Slice:
     video: Path
     start: float
     duration: float
+    # 这一刀对应参考视频的第几个镜头（用于慢动作复制）
+    ref_shot_index: int = 0
+    # 慢放倍率，1.0 表示正常速度
+    speed: float = 1.0
 
     @property
     def end(self) -> float:
@@ -312,6 +317,7 @@ def slice_by_rhythm(
         # 取本窗口要用的 k 个 pattern 值，整体缩放到「填满窗口」而不是照搬绝对值。
         # 照搬绝对值时，pattern 均值比槽位小就会留下巨大空档（实测素材只用上 64%）；
         # 缩放后形状（长-短比例）不变，但能吃满窗口。
+        pi_before = pi
         wants = [usable[(pi + t) % len(usable)] for t in range(k)]
         gaps_total = k * min_gap if k > 1 else 0.0
         usable_total = max(width - gaps_total, k * min_shot)
@@ -320,7 +326,7 @@ def slice_by_rhythm(
 
         cursor = round(span.start, 3)
         last_end = cursor  # 本窗口内上一刀的结束位置（不含间隙），前移时不能越过它
-        for want in wants:
+        for shot_offset, want in enumerate(wants):
             remaining = round(span.end - cursor, 3)
             if remaining < min_shot:
                 break
@@ -354,7 +360,12 @@ def slice_by_rhythm(
             if take < min_shot:
                 break
             slices.append(
-                Slice(video=span.video, start=cursor, duration=round(take, 3))
+                Slice(
+                    video=span.video,
+                    start=cursor,
+                    duration=round(take, 3),
+                    ref_shot_index=(pi_before + shot_offset) % len(usable),
+                )
             )
             total += take
             out_cursor = round(out_cursor + take, 3)
@@ -490,6 +501,31 @@ def reference_durations(profile: StyleProfile, *, skip_tail: bool = True) -> lis
     return durations
 
 
+def apply_slow_copy(slices: list[Slice], profile: StyleProfile) -> list[Slice]:
+    """把参考视频里疑似慢动作段的倍率复制到成片对应镜头。纯函数。
+
+    靠 `Slice.ref_shot_index` 找参考镜头的时间范围；只标记倍率，不改时长
+    （渲染时取一半源画面放慢，输出时长保持不变）。
+    """
+    if not profile.slow_segments:
+        return slices
+    bounds = [0.0, *profile.cut_points]
+    if abs(bounds[-1] - profile.duration) > 0.05:
+        bounds.append(profile.duration)
+
+    result: list[Slice] = []
+    for piece in slices:
+        idx = piece.ref_shot_index
+        a = bounds[idx] if idx < len(bounds) - 1 else 0.0
+        b = bounds[idx + 1] if idx + 1 < len(bounds) else profile.duration
+        hit = next(
+            (sg for sg in profile.slow_segments if sg.start < b and sg.end > a),
+            None,
+        )
+        result.append(replace(piece, speed=hit.factor) if hit else piece)
+    return result
+
+
 def render_restyle(
     slices: list[Slice],
     clip_config: ClipConfig,
@@ -521,7 +557,7 @@ def render_restyle(
             label="",
         )
         name = f"seg_{idx:03d}_{piece.start:07.2f}s.mp4"
-        path = cut_segment(piece.video, plan, seg_dir / name, clip_config)
+        path = cut_segment(piece.video, plan, seg_dir / name, clip_config, speed=piece.speed)
         meta = probe(path)
         result.segments.append(
             SegmentResult(
