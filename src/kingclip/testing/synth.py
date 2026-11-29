@@ -86,7 +86,10 @@ def build_video(
     total_frames = int(round(duration * fps))
 
     bg_image = Image.fromarray(_background(width, height))
-    font = _load_font(max(18, int(height * 0.085)))
+    # 位置与字号按真实 1080p 素材实测校准：
+    # 播报文字中心在 y≈0.23H，字高约 0.042H（早期写成 0.165H 是错的，
+    # 会让 ROI 估计与测试夹具一起偏，自洽但不真实）
+    font = _load_font(max(18, int(height * 0.06)))
 
     cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -99,7 +102,7 @@ def build_video(
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
 
-    cx, cy = width / 2, height * 0.165
+    cx, cy = width / 2, height * 0.23
     try:
         for index in range(total_frames):
             t = index / fps

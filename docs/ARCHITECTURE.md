@@ -42,6 +42,7 @@ src/kingclip/
 │  ├─ keywords.py     KeywordMatcher.match(texts) -> Match | None
 │  └─ dedupe.py       dedupe([Detection], config) -> [Event]
 ├─ evaluate.py        evaluate(标注, 预测) -> EvalReport（P/R/F1）
+├─ dataset.py         审计样本与标注：一致性、覆盖度、规模门槛
 └─ testing/
    └─ synth.py        build_video(...) 合成时间轴已知的测试视频
 ```
@@ -56,6 +57,7 @@ src/kingclip/
 | `KeywordMatcher.match()` | `list[str]` | `Match`/`None` | 无 |
 | `dedupe()` | `[Detection]` | `[Event]` | 无（纯函数） |
 | `evaluate()` | 标注 CSV + 预测目录 | `EvalReport` | 无（纯函数） |
+| `audit()` | 样本元数据 + 标注行 | `DatasetReport` | 无（纯函数） |
 | `analyze()` | 路径 + 配置 + 输出目录 | `AnalyzeResult` | 写 `events.json` / `metrics.json` / 截图 |
 
 > 除 `analyze()` 外**全部是纯函数或无状态对象**，可独立单测。这也是 53 项测试能在秒级跑完的原因。

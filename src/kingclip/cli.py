@@ -182,6 +182,61 @@ def cmd_evaluate(args) -> int:
     return 0
 
 
+def cmd_dataset(args) -> int:
+    from kingclip.dataset import audit, load_all_annotations, scan_samples, write_skeleton
+
+    samples, sample_issues = scan_samples(args.samples)
+    rows, ann_issues = load_all_annotations(args.annotations)
+    report = audit(
+        samples,
+        rows,
+        extra_issues=sample_issues + ann_issues,
+        min_videos=args.min_videos,
+        min_events=args.min_events,
+    )
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print()
+        print("── 数据集概况 ──────────────────────────────────────")
+        print(f"  样本数        {len(report.samples)}（目标 ≥{report.min_videos}）")
+        print(f"  已标注样本    {len(report.annotated_videos)}")
+        print(f"  标注事件数    {len(report.rows)}（目标 ≥{report.min_events}）")
+        total = sum(s.duration for s in report.samples)
+        print(f"  总时长        {total:.1f}s")
+        print(f"  可否做基线    {'是' if report.ready() else '否'}")
+
+        if report.coverage():
+            print()
+            print("── 覆盖度（分辨率×帧率）────────────────────────────")
+            for key, count in report.coverage().items():
+                print(f"  {key:<20} {count}")
+
+        if report.per_type():
+            print()
+            print("── 事件类型分布 ────────────────────────────────────")
+            for key, count in report.per_type().items():
+                print(f"  {key:<16} {count}")
+
+        for label, items in (("错误", report.errors), ("警告", report.warnings)):
+            if not items:
+                continue
+            print()
+            print(f"── {label}（{len(items)}）─────────────────────────────────")
+            for issue in items[:20]:
+                print(f"  [{issue.level}] {issue.video}: {issue.message}")
+            if len(items) > 20:
+                print(f"  … 另有 {len(items) - 20} 条")
+
+    if args.init:
+        count = write_skeleton(args.init, samples, rows)
+        print()
+        print(f"  已生成待标注骨架 {args.init}（{count} 个样本待填）")
+        print("  填完时间与事件类型后再用 kingclip evaluate 评估")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kingclip", description="KingClip 高光识别引擎")
     parser.add_argument("--version", action="version", version=f"kingclip {__version__}")
@@ -232,6 +287,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_evaluate)
+
+    p = sub.add_parser("dataset", help="审计样本与标注：一致性、覆盖度、规模")
+    p.add_argument("--samples", default="data/samples", help="样本视频目录")
+    p.add_argument("--annotations", default="data/annotations", help="标注 CSV 目录")
+    p.add_argument("--init", help="为未标注样本生成待填骨架 CSV")
+    p.add_argument("--min-videos", type=int, default=10)
+    p.add_argument("--min-events", type=int, default=50)
+    p.add_argument("--json", action="store_true", help="只输出 JSON")
+    p.set_defaults(func=cmd_dataset)
+
     return parser
 
 

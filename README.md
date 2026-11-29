@@ -79,15 +79,21 @@ python -m kingclip analyze data/sample.mp4 --json
 ## 评估（算准确率）
 
 ```bash
-# 用人工标注对比识别结果，输出 P/R/F1/漏检率/重复率
+# 1. 先审计数据集：一致性、覆盖度、规模够不够
+python -m kingclip dataset --samples data/samples --annotations data/annotations
+
+# 2. 为未标注的样本生成待填骨架
+python -m kingclip dataset --init data/annotations/to_annotate.csv
+
+# 3. 用人工标注对比识别结果，输出 P/R/F1/漏检率/重复率
 python -m kingclip evaluate \
   --annotations data/annotations/labels.csv \
   --pred out \
   --tolerance 3.0
 ```
 
-标注格式见 [docs/EVALUATION.md](docs/EVALUATION.md)，模板见 `docs/templates/annotations.example.csv`。
-输出 `out/eval/report.json` 与控制台明细，同时生成可直接贴进测试报告的 Markdown 表。
+`dataset` 会提前暴露四类会让指标悄悄失真的问题：标注指向不存在的视频、样本没标注、
+时间越界、样本全是同一分辨率。标注格式见 [docs/EVALUATION.md](docs/EVALUATION.md)。
 
 ## 输出
 
