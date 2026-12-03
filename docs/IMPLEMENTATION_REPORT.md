@@ -50,3 +50,19 @@
 **Not validated:** The narrow viewports are browser-based layout checks, not physical phones. Mobile browser file-picker behavior and actual video playback remain unverified on devices.
 
 **Rollback:** Revert P2 checkpoint `88cb57a` (`Polish portrait mobile editing flow`). Keep P0 `eed0dc0` and P1 `56e37c0`.
+
+## Web recognition options update (2026-12-04)
+
+**Scope:** Keep only the personal kill counter (`kills`) and kill-announcement text (`broadcast`) as Web recognition choices. Present both as general options for personal landscape recordings and remove team score (`score`) from the Web flow.
+
+**Changes:** The UI now offers only the two supported choices without tying either to spectator or POV footage. The API accepts only `kills` and `broadcast`, rejects `score`, and defaults to `kills` consistently across form submission and job creation. Existing standalone CLI score-scanning commands remain unchanged and are not exposed by the Web workflow. The P0 time-uncertainty, clip-merging, and event-to-output mapping behavior and all export quality parameters are unchanged.
+
+**Validation:**
+- `.\.venv\Scripts\python.exe -m pytest tests\unit\test_web_api_reliability.py tests\integration\test_web_api.py --basetemp C:\Temp\kingclip-web-mode-tests -q` — 15 passed.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-web-mode-full -q` — full regression suite passed.
+- `.\.venv\Scripts\ruff.exe check src tests web` and `git diff --check` — passed.
+- Restarted the local preview on port 8018 from this worktree; HTTP 200 confirmed, and the rendered page shows both `kills` and `broadcast` with no score option or team-score copy.
+
+**Not validated:** No real gameplay video or physical phone was used to assess recognition accuracy or playback compatibility. The standalone CLI score tool was not changed.
+
+**Rollback:** Revert the focused Web recognition-options commit; keep the P0, P1, and P2 checkpoints unchanged.

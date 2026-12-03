@@ -4,7 +4,26 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from web.app import create_app
-from web.jobs import Job
+from web.jobs import ANCHORS, Job
+
+
+def test_web_anchor_choices_exclude_team_score():
+    assert set(ANCHORS) == {"kills", "broadcast"}
+
+
+def test_api_rejects_team_score_anchor(tmp_path: Path):
+    app = create_app(tmp_path / "web")
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/jobs",
+                files={"videos": ("match.mp4", b"video-data", "video/mp4")},
+                data={"anchor": "score"},
+            )
+        assert response.status_code == 400
+        assert "未知的识别方式" in response.json()["detail"]
+    finally:
+        app.state.manager.shutdown()
 
 
 def test_idempotency_key_returns_the_existing_job(tmp_path: Path, monkeypatch):

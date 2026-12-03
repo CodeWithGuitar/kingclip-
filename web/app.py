@@ -81,7 +81,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         videos: list[UploadFile] = File(...),
         bgm_audio: UploadFile | None = File(None),
         bgm_video: UploadFile | None = File(None),
-        anchor: str = Form("broadcast"),
+        anchor: str = Form("kills"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),

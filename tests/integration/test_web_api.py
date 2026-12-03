@@ -68,6 +68,7 @@ def test_full_job_without_bgm(client, synth_video):
         resp = client.post(
             "/api/jobs",
             files={"videos": (video.name, fh, "video/mp4")},
+            data={"anchor": "broadcast"},
         )
     assert resp.status_code == 202, resp.text
     job_id = resp.json()["id"]
@@ -117,6 +118,7 @@ def test_mixed_resolution_job_succeeds(client, synth_video, tmp_path):
                 ("videos", (video.name, a, "video/mp4")),
                 ("videos", (variant.name, b, "video/mp4")),
             ],
+            data={"anchor": "broadcast"},
         )
     assert resp.status_code == 202, resp.text
 
@@ -136,6 +138,7 @@ def test_job_with_bgm_extracted_from_reference(client, synth_video):
                 "videos": (video.name, vf, "video/mp4"),
                 "bgm_video": ("ref.mp4", ref, "video/mp4"),
             },
+            data={"anchor": "broadcast"},
         )
     assert resp.status_code == 202, resp.text
     job_id = resp.json()["id"]
@@ -175,7 +178,7 @@ def test_rejects_negative_span(client, synth_video):
     assert "不能为负" in resp.json()["detail"]
 
 
-def test_default_anchor_is_broadcast(client, synth_video):
+def test_default_anchor_is_kills(client, synth_video):
     video, _truth = synth_video
     with video.open("rb") as fh:
         resp = client.post(
@@ -184,7 +187,7 @@ def test_default_anchor_is_broadcast(client, synth_video):
         )
     assert resp.status_code == 202, resp.text
     body = resp.json()
-    assert body["anchor"] == "broadcast"
+    assert body["anchor"] == "kills"
     wait_done(client, body["id"])
 
 

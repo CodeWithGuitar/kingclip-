@@ -39,7 +39,7 @@
   <section class="card" id="step-anchor">
     <div class="card-head">
       <h2><span class="num">2</span> 怎么找击杀</h2>
-      <span class="hint">不同视角要选不同的方式，选错会读不到</span>
+      <span class="hint">两种方式都适用于个人横屏录屏，请按画面中清晰可读的信息选择</span>
     </div>
 
     <div class="options">
@@ -47,21 +47,14 @@
         <input type="radio" name="anchor-mode" value="kills" checked />
         <div>
           <strong>个人击杀计数</strong>
-          <span>右上角小剑旁的数字，每次 +1 是一次击杀 · 观战/回放用这个</span>
-        </div>
-      </label>
-      <label class="option">
-        <input type="radio" name="anchor-mode" value="score" />
-        <div>
-          <strong>团队比分 N vs M</strong>
-          <span>读顶部比分变化，双方击杀都算 · 比分被遮挡时读不到</span>
+          <span>读取右上角小剑旁的个人击杀数，每次增长都会记录一个候选时刻</span>
         </div>
       </label>
       <label class="option">
         <input type="radio" name="anchor-mode" value="broadcast" />
         <div>
           <strong>击杀播报文字</strong>
-          <span>找「二连击破」「团灭」等字样 · 自己打的录屏用这个</span>
+          <span>读取画面中可见的「二连击破」「团灭」等击杀播报</span>
         </div>
       </label>
     </div>
@@ -70,7 +63,7 @@
       <span class="span-label">每个击杀截取</span>
       <label>前 <input type="number" id="kill-pre" value="3" min="0" max="15" step="0.5" /> 秒</label>
       <label>后 <input type="number" id="kill-post" value="3" min="0" max="15" step="0.5" /> 秒</label>
-      <span class="muted small">锚点时刻为中心，向左向右各取这么多</span>
+      <span class="muted small">击杀计数模式按锚点前后截取；播报模式使用事件窗口</span>
     </div>
   </section>
 
@@ -158,8 +151,7 @@
   <section class="card hidden" id="step-error">
     <div class="card-head"><h2>出错了</h2></div>
     <p class="error" id="error-text"></p>
-    <p class="muted small">常见原因：选错了识别方式（观战用「个人击杀计数」，自己打的用「击杀播报文字」）、
-      素材不是对局录像、或比分/计数被面板遮挡。</p>
+    <p class="muted small">请确认素材是横屏对局录屏，并包含所选的个人击杀计数或击杀播报，且相关 HUD 未被遮挡。</p>
   </section>
 </main>
 

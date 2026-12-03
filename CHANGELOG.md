@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-04
+
+- **Web:** Keep only personal kill counter (`kills`) and kill-announcement (`broadcast`) as selectable recognition methods. Both are presented as general choices for personal landscape recordings; team-score (`score`) submissions are rejected by the API.
+- The standalone CLI score-scanning commands remain separate legacy tooling and are not exposed by the Web workflow.
+- See `docs/IMPLEMENTATION_REPORT.md` for validation results and limitations.
+
 ## 2026-12-03
 
 - **P0:** Preserve multi-count `kills` and `score` changes as uncertain intervals needing review; keep each anchor source distinct.

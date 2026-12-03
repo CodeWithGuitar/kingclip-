@@ -33,15 +33,11 @@ MAX_VIDEOS = 8
 MAX_TOTAL_DURATION = 30 * 60  # 30 分钟，防止一个任务把机器占死
 logger = logging.getLogger(__name__)
 
-# 三种锚点来源：
-# - broadcast：读击杀播报文字（POV 录屏）
-# - kills：读右上角小剑旁的个人击杀计数（观战/回放）
-# - score：读顶部 N vs M 团队比分（双方击杀）
-ANCHORS = ("broadcast", "kills", "score")
+# 两种通用锚点，都适用于个人横屏录屏。
+ANCHORS = ("kills", "broadcast")
 ANCHOR_LABELS = {
-    "broadcast": "击杀播报（POV 录屏）",
-    "kills": "个人击杀计数（观战/回放）",
-    "score": "团队比分 N vs M",
+    "broadcast": "击杀播报文字",
+    "kills": "个人击杀计数",
 }
 
 STAGES = {
@@ -91,7 +87,7 @@ class Job:
     duration_sec: float = 0.0
     bgm_source: str = ""
     work_dir: Path | None = None
-    anchor: str = "broadcast"
+    anchor: str = "kills"
     kill_pre: float = 3.0
     kill_post: float = 3.0
     submission_key: str = ""
@@ -148,7 +144,7 @@ class JobManager:
 
     # ---------- 对外接口 ----------
     def submit(self, video_paths: list[Path], bgm_path: Path | None = None,
-               bgm_source: str = "", anchor: str = "broadcast",
+               bgm_source: str = "", anchor: str = "kills",
                kill_pre: float = 3.0, kill_post: float = 3.0,
                submission_key: str = "") -> Job:
         if not video_paths:
@@ -410,11 +406,9 @@ class JobManager:
 
     def _no_anchor_hint(self, job: Job) -> str:
         if job.anchor == "kills":
-            return ("没有读到右上角的击杀计数变化。可能是观战视角之外的画面、"
-                    "或 HUD 布局不同（可先试命令行 kingclip kills 确认）。")
-        if job.anchor == "score":
-            return "没有读到顶部比分变化。可能不是对局录像，或比分被面板遮挡。"
-        return "没有识别到精彩瞬间。可能这段录屏里没有击杀播报，或 ROI 需要重新校准"
+            return ("没有读到右上角的个人击杀计数变化。请确认横屏录屏中计数清晰可见，"
+                    "且 HUD 未被遮挡。")
+        return "没有识别到击杀播报。请确认素材中包含清晰可见的击杀播报，或重新校准播报区域。"
 
     def _plans_for(self, job: Job, path: Path, cfg, work_dir: Path):
         """按锚点类型产出一组 ClipPlan。"""
@@ -454,41 +448,6 @@ class JobManager:
             )
             return plans, meta
 
-        if job.anchor == "score":
-            from kingclip.scoreboard import (
-                ScoreboardError,
-                marks_to_events,
-                scan_scoreboard,
-            )
-
-            meta = probe(path)
-            try:
-                scan = scan_scoreboard(meta)
-            except ScoreboardError as exc:
-                raise JobError(str(exc)) from exc
-            clip_cfg = cfg.clip.model_copy(
-                update={
-                    "default_pre": job.kill_pre,
-                    "default_post": job.kill_post,
-                    "per_event_pre": {},
-                    "per_event_post": {},
-                    "broadcast_lag_sec": 0.0,
-                }
-            )
-            plans = plan_clips(
-                marks_to_events(scan.marks), clip_cfg, meta.duration_sec
-            )
-            self._update(
-                job,
-                message=f"{path.name}：检测到 "
-                        f"{sum(m.change_count for m in scan.marks)} 次比分增长，"
-                        f"{sum(m.change_count > 1 for m in scan.marks)} 段时间区间待复核"
-                        f"（比分 {scan.marks[0].score[0]}vs{scan.marks[0].score[1]}"
-                        f"→{scan.marks[-1].score[0]}vs{scan.marks[-1].score[1]}，"
-                        f"读取率 {scan.read_ratio:.0%}）",
-            )
-            return plans, meta
-
-        # broadcast：播报文字（默认，POV 录屏）
+        # broadcast：播报文字
         result = analyze(path, cfg, output_dir=work_dir / "analyze" / path.stem)
         return plan_clips(result.events, cfg.clip, result.meta.duration_sec), result.meta
