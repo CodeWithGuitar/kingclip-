@@ -9,6 +9,7 @@
 **Validation:**
 - `ruff check src tests web` — passed.
 - `pytest --basetemp <ASCII temp path>` — all 415 tests passed, including the slow FFmpeg integration tests.
+- `pytest --basetemp <ASCII temp path> -m slow -q` — all 56 slow tests passed after updating expectations for merged windows and broadcast lag.
 - Targeted P0 unit tests and the broadcast cut-position regression — passed.
 - `git diff --check` — passed.
 - Pytest emitted an existing Starlette `TestClient` deprecation warning about `httpx`; it did not affect test results.
@@ -48,4 +49,4 @@
 
 **Not validated:** The narrow viewports are browser-based layout checks, not physical phones. Mobile browser file-picker behavior and actual video playback remain unverified on devices.
 
-**Rollback:** Revert the P2 checkpoint commit (recorded after this stage commit). Keep P0 `eed0dc0` and P1 `56e37c0`.
+**Rollback:** Revert P2 checkpoint `88cb57a` (`Polish portrait mobile editing flow`). Keep P0 `eed0dc0` and P1 `56e37c0`.
