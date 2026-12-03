@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import shutil
 import threading
 import time
 import traceback
@@ -28,6 +31,7 @@ from web.bgm import BgmError, mix_bgm
 
 MAX_VIDEOS = 8
 MAX_TOTAL_DURATION = 30 * 60  # 30 分钟，防止一个任务把机器占死
+logger = logging.getLogger(__name__)
 
 # 三种锚点来源：
 # - broadcast：读击杀播报文字（POV 录屏）
@@ -90,6 +94,7 @@ class Job:
     anchor: str = "broadcast"
     kill_pre: float = 3.0
     kill_post: float = 3.0
+    submission_key: str = ""
 
     def snapshot(self) -> dict:
         return {
@@ -133,15 +138,19 @@ class JobManager:
     def __init__(self, work_root: Path, config_path: str | None = None) -> None:
         self.work_root = Path(work_root)
         self.work_root.mkdir(parents=True, exist_ok=True)
+        self._state_dir = self.work_root / ".state"
+        self._state_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = config_path
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kingclip-job")
+        self._restore_jobs()
 
     # ---------- 对外接口 ----------
     def submit(self, video_paths: list[Path], bgm_path: Path | None = None,
                bgm_source: str = "", anchor: str = "broadcast",
-               kill_pre: float = 3.0, kill_post: float = 3.0) -> Job:
+               kill_pre: float = 3.0, kill_post: float = 3.0,
+               submission_key: str = "") -> Job:
         if not video_paths:
             raise JobError("没有收到视频文件")
         if len(video_paths) > MAX_VIDEOS:
@@ -162,15 +171,30 @@ class JobManager:
             anchor=anchor,
             kill_pre=kill_pre,
             kill_post=kill_post,
+            submission_key=submission_key,
         )
-        with self._lock:
-            self._jobs[job_id] = job
+        try:
+            with self._lock:
+                self._jobs[job_id] = job
+                self._persist_job(job)
+        except OSError as exc:
+            with self._lock:
+                self._jobs.pop(job_id, None)
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise JobError(f"无法保存任务状态: {exc}") from exc
         self._pool.submit(self._run, job, video_paths, bgm_path)
         return job
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
             return self._jobs.get(job_id)
+
+    def get_by_submission_key(self, submission_key: str) -> Job | None:
+        with self._lock:
+            return next(
+                (job for job in self._jobs.values() if job.submission_key == submission_key),
+                None,
+            )
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -181,6 +205,75 @@ class JobManager:
             for key, value in kwargs.items():
                 setattr(job, key, value)
             job.updated_at = time.time()
+            self._persist_job(job)
+
+    def _persist_job(self, job: Job) -> None:
+        payload = {
+            **job.snapshot(),
+            "created_at": job.created_at,
+            "updated_at": job.updated_at,
+            "work_dir": str(job.work_dir) if job.work_dir else None,
+            "output_path": str(job.output_path) if job.output_path else None,
+            "submission_key": job.submission_key,
+        }
+        target = self._state_dir / f"{job.id}.json"
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        temporary.replace(target)
+
+    def _restore_jobs(self) -> None:
+        for state_file in self._state_dir.glob("*.json"):
+            try:
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+                job_id = str(data["id"])
+                if state_file.stem != job_id or len(job_id) != 12 or not job_id.isalnum():
+                    raise ValueError("invalid job id")
+                work_dir = self.work_root / job_id
+                output_path = Path(data["output_path"]) if data.get("output_path") else None
+                if output_path is not None:
+                    output_path.resolve().relative_to(work_dir.resolve())
+                job = Job(
+                    id=job_id,
+                    status=str(data["status"]),
+                    stage=str(data["stage"]),
+                    progress=float(data["progress"]),
+                    message=str(data.get("message", "")),
+                    error=str(data.get("error", "")),
+                    created_at=float(data.get("created_at", time.time())),
+                    updated_at=float(data.get("updated_at", time.time())),
+                    videos=list(data.get("videos", [])),
+                    clips=[JobClip(**clip) for clip in data.get("clips", [])],
+                    output_path=output_path,
+                    duration_sec=float(data.get("duration_sec", 0.0)),
+                    bgm_source=str(data.get("bgm_source", "")),
+                    work_dir=work_dir,
+                    anchor=str(data.get("anchor", "broadcast")),
+                    kill_pre=float(data.get("kill_pre", 3.0)),
+                    kill_post=float(data.get("kill_post", 3.0)),
+                    submission_key=str(data.get("submission_key", "")),
+                )
+                if job.status not in ("done", "failed"):
+                    job.status = "failed"
+                    job.stage = "failed"
+                    job.message = "任务因服务重启而中断"
+                    job.error = "服务在任务完成前重启；请重新提交素材"
+                    job.updated_at = time.time()
+                elif job.status == "done" and (
+                    job.output_path is None or not job.output_path.is_file()
+                ):
+                    job.status = "failed"
+                    job.stage = "failed"
+                    job.message = "成片文件不可用"
+                    job.error = "任务记录已恢复，但成片文件不存在；请重新提交素材"
+                    job.updated_at = time.time()
+                with self._lock:
+                    self._jobs[job_id] = job
+                    self._persist_job(job)
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                logger.warning("无法恢复任务状态 %s: %s", state_file.name, exc)
 
     def _run(self, job: Job, video_paths: list[Path], bgm_path: Path | None) -> None:
         try:
@@ -193,8 +286,16 @@ class JobManager:
             self._fail(job, f"未预期错误: {detail}")
 
     def _fail(self, job: Job, message: str) -> None:
-        self._update(job, status="failed", stage="failed", error=message,
-                     message="任务失败", progress=100.0)
+        with self._lock:
+            job.status = "failed"
+            job.stage = "failed"
+            job.error = message
+            job.message = "任务失败"
+            job.updated_at = time.time()
+            try:
+                self._persist_job(job)
+            except OSError:
+                logger.exception("无法保存失败任务状态 %s", job.id)
 
     def _execute(self, job: Job, video_paths: list[Path], bgm_path: Path | None) -> None:
         cfg = load_pipeline_config(self.config_path)

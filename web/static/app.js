@@ -10,12 +10,22 @@ const state = {
   jobId: null,
   timer: null,
   anchor: "kills",
+  inFlight: false,
+  pollDelay: 700,
+  pollErrors: 0,
+  lastJobSignature: "",
+  submissionKey: "",
+  submissionFingerprint: "",
 };
 
 /* ---------- 工具 ---------- */
 const fmtSize = (bytes) => {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
+};
+const fmtBytes = (bytes) => {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 };
 const fmtTime = (sec) => {
   const s = Math.max(0, Math.floor(sec));
@@ -25,11 +35,16 @@ const fmtTime = (sec) => {
 /* ---------- 视频选择 ---------- */
 function renderVideoList() {
   const list = $("video-list");
-  list.innerHTML = "";
+  list.textContent = "";
   state.videos.forEach((file, idx) => {
     const li = document.createElement("li");
-    li.innerHTML = `<span class="name">${file.name}</span>
-      <span class="size">${fmtSize(file.size)}</span>`;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = file.name;
+    const size = document.createElement("span");
+    size.className = "size";
+    size.textContent = fmtSize(file.size);
+    li.append(name, size);
     li.title = "点击移除";
     li.style.cursor = "pointer";
     li.onclick = () => {
@@ -107,12 +122,12 @@ $("bgm-video").addEventListener("change", (e) => {
 function setStatus(text) { $("status-text").textContent = text; }
 
 function updateStartButton() {
-  const ok = state.videos.length > 0;
+  const ok = state.videos.length > 0 && !state.inFlight;
   $("start-btn").disabled = !ok;
 }
 
 $("start-btn").addEventListener("click", async () => {
-  if (!state.videos.length) return;
+  if (!state.videos.length || state.inFlight) return;
 
   const form = new FormData();
   state.videos.forEach((file) => form.append("videos", file));
@@ -122,48 +137,160 @@ $("start-btn").addEventListener("click", async () => {
   form.append("kill_pre", $("kill-pre").value || "3");
   form.append("kill_post", $("kill-post").value || "2");
 
-  $("start-btn").disabled = true;
-  setStatus("上传中…");
+  const fingerprint = JSON.stringify({
+    videos: state.videos.map((file) => [file.name, file.size, file.lastModified]),
+    bgm: state.bgmMode === "audio" && state.audioFile
+      ? [state.audioFile.name, state.audioFile.size, state.audioFile.lastModified]
+      : state.bgmMode === "video" && state.videoFile
+        ? [state.videoFile.name, state.videoFile.size, state.videoFile.lastModified]
+        : [],
+    anchor: state.anchor,
+    pre: $("kill-pre").value,
+    post: $("kill-post").value,
+  });
+  if (!state.submissionKey || fingerprint !== state.submissionFingerprint) {
+    state.submissionFingerprint = fingerprint;
+    state.submissionKey = window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  state.inFlight = true;
+  updateStartButton();
+  $("step-error").classList.add("hidden");
+  $("step-result").classList.add("hidden");
+  $("upload-progress-wrap").classList.remove("hidden");
+  $("upload-progress").value = 0;
+  $("upload-progress-label").textContent = "";
+  setStatus("准备上传…");
   try {
-    const resp = await fetch("/api/jobs", { method: "POST", body: form });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "提交失败");
+    const data = await uploadJob(form, state.submissionKey);
     state.jobId = data.id;
-    $("step-error").classList.add("hidden");
-    $("step-result").classList.add("hidden");
+    $("upload-progress-wrap").classList.add("hidden");
     $("step-progress").classList.remove("hidden");
     setStatus("任务已提交");
-    poll();
+    state.pollErrors = 0;
+    state.pollDelay = 700;
+    state.lastJobSignature = "";
+    poll(0);
   } catch (err) {
-    showError(err.message);
-    $("start-btn").disabled = false;
+    state.inFlight = false;
+    updateStartButton();
+    $("upload-progress-wrap").classList.add("hidden");
+    showError(err.message || "提交失败");
     setStatus("");
   }
 });
 
+function uploadJob(form, submissionKey) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/jobs");
+    xhr.setRequestHeader("Idempotency-Key", submissionKey);
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        const percent = Math.floor((event.loaded / event.total) * 100);
+        $("upload-progress").value = percent;
+        $("upload-progress-label").textContent =
+          `${fmtBytes(event.loaded)} / ${fmtBytes(event.total)} · ${percent}%`;
+        setStatus("正在上传…");
+      } else {
+        $("upload-progress").removeAttribute("value");
+        $("upload-progress-label").textContent = `已发送 ${fmtBytes(event.loaded)}`;
+        setStatus("正在上传…");
+      }
+    });
+    xhr.addEventListener("load", () => {
+      let data;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        reject(new Error("服务器返回了无法识别的响应"));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(data.detail || `提交失败（HTTP ${xhr.status}）`));
+        return;
+      }
+      resolve(data);
+    });
+    xhr.addEventListener("error", () => reject(new Error(
+      "上传连接中断；若服务端已收到请求，重试会复用提交标识以避免重复任务",
+    )));
+    xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
+    xhr.send(form);
+  });
+}
+
 /* ---------- 轮询 ---------- */
-function poll() {
+const MAX_POLL_ERRORS = 5;
+const MAX_POLL_DELAY = 5000;
+
+function stopPolling() {
   clearTimeout(state.timer);
+  state.timer = null;
+}
+
+function completeJob() {
+  stopPolling();
+  state.inFlight = false;
+  state.submissionKey = "";
+  state.submissionFingerprint = "";
+  state.pollErrors = 0;
+  $("poll-retry").classList.add("hidden");
+  updateStartButton();
+}
+
+function poll(delay = state.pollDelay) {
+  stopPolling();
   state.timer = setTimeout(async () => {
     try {
       const resp = await fetch(`/api/jobs/${state.jobId}`);
+      if (resp.status === 404) {
+        completeJob();
+        showError("找不到这次任务记录。服务可能已重启，请重新选择素材提交。");
+        return;
+      }
+      if (!resp.ok) throw new Error(`状态查询失败（HTTP ${resp.status}）`);
       const job = await resp.json();
+      state.pollErrors = 0;
+      $("poll-retry").classList.add("hidden");
       renderJob(job);
       if (job.status === "done") {
         finish(job);
       } else if (job.status === "failed") {
+        completeJob();
         showError(job.error || "任务失败");
-        $("start-btn").disabled = false;
         setStatus("");
       } else {
-        poll();
+        const signature = `${job.status}:${job.stage}:${job.progress}:${job.message}`;
+        state.pollDelay = signature === state.lastJobSignature
+          ? Math.min(Math.ceil(state.pollDelay * 1.5), MAX_POLL_DELAY)
+          : 700;
+        state.lastJobSignature = signature;
+        poll(state.pollDelay);
       }
     } catch (err) {
-      setStatus("状态查询失败，重试中…");
-      poll();
+      state.pollErrors += 1;
+      if (state.pollErrors >= MAX_POLL_ERRORS) {
+        setStatus("暂时无法连接任务状态；任务仍在服务器运行，可手动重试");
+        $("poll-retry").classList.remove("hidden");
+        return;
+      }
+      state.pollDelay = Math.min(state.pollDelay * 2, MAX_POLL_DELAY);
+      setStatus(`状态查询失败，${(state.pollDelay / 1000).toFixed(1)} 秒后重试…`);
+      poll(state.pollDelay);
     }
-  }, 700);
+  }, delay);
 }
+
+$("poll-retry").addEventListener("click", () => {
+  state.pollErrors = 0;
+  state.pollDelay = 700;
+  $("poll-retry").classList.add("hidden");
+  setStatus("正在重新连接任务…");
+  poll(0);
+});
 
 function renderJob(job) {
   $("progress-bar").style.width = `${job.progress}%`;
@@ -171,27 +298,52 @@ function renderJob(job) {
   $("progress-msg").textContent = job.message || "";
 
   const list = $("clip-list");
-  list.innerHTML = "";
-  job.clips.forEach((clip) => {
+  list.textContent = "";
+  (job.clips || []).forEach((clip) => {
     const li = document.createElement("li");
     const conf = clip.confidence >= 1 ? "" : ` · 置信度 ${clip.confidence.toFixed(2)}`;
-    li.innerHTML = `<span><span class="label">${clip.label}</span> · ${clip.video}</span>
-      <span class="ts">${fmtTime(clip.timestamp)}${conf}</span>`;
+    const info = document.createElement("span");
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = clip.label;
+    info.append(label, document.createTextNode(` · ${clip.video}`));
+    const timestamp = document.createElement("span");
+    timestamp.className = "ts";
+    timestamp.textContent = `${fmtTime(clip.timestamp)}${conf}`;
+    li.append(info, timestamp);
     list.appendChild(li);
   });
 }
 
 function finish(job) {
+  completeJob();
   setStatus("完成");
-  $("start-btn").disabled = false;
   $("step-result").classList.remove("hidden");
   const src = `/api/jobs/${job.id}/video`;
+  $("playback-status").textContent = "正在载入成片预览…";
+  $("result-video").removeAttribute("src");
   $("result-video").src = src;
+  $("result-video").load();
   $("open-link").href = src;
   $("download-link").href = `/api/jobs/${job.id}/download`;
   $("result-meta").textContent = `${job.clip_count} 个片段 · ${job.duration_sec.toFixed(1)} 秒 · ${job.anchor_label || ""}`;
   $("step-result").scrollIntoView({ behavior: "smooth", block: "start" });
 }
+
+const resultVideo = $("result-video");
+resultVideo.addEventListener("loadedmetadata", () => {
+  $("playback-status").textContent = `视频信息已读取 · ${fmtTime(resultVideo.duration)}`;
+});
+resultVideo.addEventListener("canplay", () => {
+  $("playback-status").textContent = "预览已就绪";
+});
+resultVideo.addEventListener("error", () => {
+  const error = resultVideo.error;
+  const reason = error?.code === 4
+    ? "浏览器不支持此视频编码"
+    : error?.code === 3 ? "视频解码失败" : "视频载入失败";
+  $("playback-status").textContent = `${reason}；可尝试下载成片后用本机播放器打开`;
+});
 
 function showError(message) {
   $("step-error").classList.remove("hidden");
@@ -206,16 +358,8 @@ renderVideoList();
 const presetJob = new URLSearchParams(location.search).get("job");
 if (presetJob) {
   state.jobId = presetJob;
-  (async () => {
-    try {
-      const resp = await fetch(`/api/jobs/${presetJob}`);
-      if (!resp.ok) return;
-      const job = await resp.json();
-      $("step-progress").classList.remove("hidden");
-      renderJob(job);
-      if (job.status === "done") finish(job);
-      else if (job.status === "failed") showError(job.error || "任务失败");
-      else poll();
-    } catch (_) { /* 打不开就退回普通上传流程 */ }
-  })();
+  state.inFlight = true;
+  updateStartButton();
+  $("step-progress").classList.remove("hidden");
+  poll(0);
 }

@@ -16,4 +16,21 @@
 
 **Not validated:** No representative real gameplay video was used to measure detector accuracy; no physical phone playback was performed. The new broadcast lag value is a configurable conservative correction, not a real-video calibration result.
 
-**Rollback:** Revert the P0 checkpoint commit (recorded in git history after the stage commit). Do not revert local `.venv`; it is ignored and only supports validation.
+**Rollback:** Revert P0 checkpoint `eed0dc0` (`Improve event confidence and clip mapping`). Do not revert local `.venv`; it is ignored and only supports validation.
+
+## P1 — Upload, task, and playback resilience (2026-12-03)
+
+**Scope:** Report actual upload bytes, prevent duplicate job creation, recover task status across service restarts, back off and recover status polling, and diagnose browser playback failures.
+
+**Changes:** The browser now uses upload progress events from the actual multipart request, sends an idempotency key, prevents repeated clicks, backs off unchanged job polling and transient failures, and offers a manual reconnect after bounded retries. Job manifests are atomically saved under `web_runs/jobs/.state/`; completed outputs survive a service restart, while interrupted work is explicitly restored as failed without pretending it completed. Failed jobs retain their last real progress. Dynamic file and clip labels are built with text nodes rather than `innerHTML`. The preview reports metadata/readiness and identifies likely unsupported-codec or decode failures. The video endpoint supports HTTP byte-range requests for seeking and playback.
+
+**Validation:**
+- `pytest --basetemp <ASCII temp path>` — all 420 tests passed, including slow FFmpeg and Web integration tests.
+- `ruff check src tests web` and `git diff --check` — passed.
+- Focused tests cover restored interrupted and completed jobs, progress preservation on failure, duplicate request idempotency, and HTTP byte-range responses.
+- Local Browser preview loaded the updated JavaScript; a filename containing an HTML injection payload rendered as text with zero injected image elements.
+- The result-video range endpoint returned HTTP 206 with the requested byte range.
+
+**Not validated:** No real multi-gigabyte browser upload was performed; byte progress was verified in the client implementation but not through a human-driven large-file transfer. No physical phone playback was performed. Persisted state is local to one process/worktree; interrupted tasks are not resumed, they are marked failed and must be resubmitted.
+
+**Rollback:** Revert the P1 checkpoint commit (recorded after this stage commit). Keep P0 commit `eed0dc0`.

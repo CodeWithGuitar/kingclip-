@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -66,6 +67,8 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     manager = JobManager(output_dir)
+    submissions: dict[str, str | None] = {}
+    submissions_lock = threading.Lock()
     app = FastAPI(title="KingClip Demo", version="0.1.0")
     app.state.manager = manager
 
@@ -81,6 +84,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         anchor: str = Form("broadcast"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
+        idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     ) -> JSONResponse:
         if len(videos) > MAX_VIDEOS:
             raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
@@ -91,8 +95,30 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         if kill_pre + kill_post <= 0:
             raise HTTPException(400, "左右时长之和必须大于 0")
 
+        key = (idempotency_key or "").strip()
+        if len(key) > 128:
+            raise HTTPException(400, "提交标识过长")
+        reserved = False
+        if key:
+            with submissions_lock:
+                if key in submissions:
+                    job_id = submissions[key]
+                    if job_id is None:
+                        raise HTTPException(409, "相同提交仍在处理中，请稍后重试")
+                    existing = manager.get(job_id)
+                    if existing is not None:
+                        return JSONResponse(existing.snapshot(), status_code=202)
+                    submissions.pop(key, None)
+                existing = manager.get_by_submission_key(key)
+                if existing is not None:
+                    submissions[key] = existing.id
+                    return JSONResponse(existing.snapshot(), status_code=202)
+                submissions[key] = None
+                reserved = True
+
         batch = upload_dir / uuid.uuid4().hex[:12]
         batch.mkdir(parents=True, exist_ok=True)
+        succeeded = False
         try:
             video_paths = [await _save_upload(u, batch, VIDEO_SUFFIXES) for u in videos]
 
@@ -110,7 +136,12 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             job = manager.submit(
                 video_paths, bgm_path, bgm_source,
                 anchor=anchor, kill_pre=kill_pre, kill_post=kill_post,
+                submission_key=key,
             )
+            succeeded = True
+            if reserved:
+                with submissions_lock:
+                    submissions[key] = job.id
             return JSONResponse(job.snapshot(), status_code=202)
         except (JobError, BgmError) as exc:
             shutil.rmtree(batch, ignore_errors=True)
@@ -118,6 +149,13 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         except HTTPException:
             shutil.rmtree(batch, ignore_errors=True)
             raise
+        except Exception:
+            shutil.rmtree(batch, ignore_errors=True)
+            raise
+        finally:
+            if reserved and not succeeded:
+                with submissions_lock:
+                    submissions.pop(key, None)
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict:

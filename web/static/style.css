@@ -127,6 +127,8 @@ button, .primary, .ghost { font-family: inherit; cursor: pointer; border-radius:
 .actions { display: flex; align-items: center; gap: 16px; }
 .status { font-size: 13px; color: var(--muted); }
 .error { color: var(--danger); font-size: 13px; margin: 0 0 8px; }
+.upload-progress { display: flex; align-items: center; gap: 12px; margin: -8px 0 18px; color: var(--muted); font-size: 12px; }
+.upload-progress progress { width: min(320px, 60vw); height: 12px; accent-color: var(--gold); }
 
 /* 进度 */
 .progress { height: 8px; border-radius: 999px; background: #12161d; overflow: hidden; border: 1px solid var(--line); }
