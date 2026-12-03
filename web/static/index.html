@@ -29,7 +29,7 @@
     <label class="dropzone" id="dropzone" for="video-input">
       <input type="file" id="video-input" accept="video/*" multiple hidden />
       <div class="dz-icon">＋</div>
-      <p class="dz-main">点击选择，或把视频拖到这里</p>
+      <p class="dz-main">点击选择录屏<span class="drop-hint">，或把视频拖到这里</span></p>
       <p class="dz-sub">mp4 / mov / mkv · 单个不超过 2GB</p>
     </label>
     <ul class="filelist" id="video-list"></ul>
@@ -121,11 +121,11 @@
   <!-- 操作 -->
   <div class="actions">
     <button id="start-btn" class="primary" disabled>开始剪辑</button>
+    <div class="upload-progress hidden" id="upload-progress-wrap">
+      <progress id="upload-progress" max="100" value="0" aria-label="上传进度"></progress>
+      <span id="upload-progress-label"></span>
+    </div>
     <span class="status" id="status-text"></span>
-  </div>
-  <div class="upload-progress hidden" id="upload-progress-wrap">
-    <progress id="upload-progress" max="100" value="0" aria-label="上传进度"></progress>
-    <span id="upload-progress-label"></span>
   </div>
 
   <!-- 进度 -->
@@ -146,7 +146,7 @@
       <h2><span class="num">5</span> 成片预览</h2>
       <span class="hint" id="result-meta"></span>
     </div>
-    <video id="result-video" controls playsinline preload="metadata"></video>
+    <video id="result-video" class="result-video" controls playsinline preload="metadata"></video>
     <p class="muted small" id="playback-status" role="status" aria-live="polite"></p>
     <div class="result-actions">
       <a id="download-link" class="primary" download>导出视频</a>

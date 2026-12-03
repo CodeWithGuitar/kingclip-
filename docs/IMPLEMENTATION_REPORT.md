@@ -33,4 +33,19 @@
 
 **Not validated:** No real multi-gigabyte browser upload was performed; byte progress was verified in the client implementation but not through a human-driven large-file transfer. No physical phone playback was performed. Persisted state is local to one process/worktree; interrupted tasks are not resumed, they are marked failed and must be resubmitted.
 
-**Rollback:** Revert the P1 checkpoint commit (recorded after this stage commit). Keep P0 commit `eed0dc0`.
+**Rollback:** Revert P1 checkpoint `56e37c0` (`Harden upload and job recovery experience`). Keep P0 commit `eed0dc0`.
+
+## P2 — Portrait mobile web UX (2026-12-03)
+
+**Scope:** Polish the existing mobile web flow for portrait phones only; no desktop-workbench or tablet-specific redesign.
+
+**Changes:** The upload prompt now reflects phone file picking. At phone widths, cards and selection rows reflow vertically, event span inputs and buttons meet touch-friendly minimum sizes, the main action stays above the safe-area inset, and result actions stack. Long filenames and clip labels wrap safely, focus indicators remain visible, and reduced-motion preferences are respected. Fixed an existing input text color token so time-span values remain legible.
+
+**Validation:**
+- Browser canvas loaded the current page in 375px and 320px portrait iframes: no horizontal overflow; fixed action remained within the viewport; primary action was 48px high; radio option rows exceeded 62px; time inputs were 44px high.
+- `pytest --basetemp <ASCII temp path>` — all 420 tests passed across P0–P2.
+- `ruff check src tests web` and `git diff --check` — passed.
+
+**Not validated:** The narrow viewports are browser-based layout checks, not physical phones. Mobile browser file-picker behavior and actual video playback remain unverified on devices.
+
+**Rollback:** Revert the P2 checkpoint commit (recorded after this stage commit). Keep P0 `eed0dc0` and P1 `56e37c0`.
