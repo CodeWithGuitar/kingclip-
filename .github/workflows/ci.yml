@@ -30,7 +30,7 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,web]"
 
       - name: Lint
         run: ruff check src tests
@@ -40,4 +40,3 @@ jobs:
 
       - name: Integration tests (real OCR)
         run: pytest -m "slow" -q
-        continue-on-error: true

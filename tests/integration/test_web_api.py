@@ -216,7 +216,12 @@ def test_kills_anchor_uses_fixed_span_around_each_kill(client, synth_video, monk
     final = wait_done(client, body["id"])
     assert final["status"] == "done", final.get("error")
     assert final["anchor"] == "kills"
-    assert final["clip_count"] == 2
-    # 每段 2+3=5 秒
-    assert final["duration_sec"] == pytest.approx(10.0, abs=0.6)
-    assert [c["label"] for c in final["clips"]] == ["击杀 K1", "击杀 K2"]
+    assert final["clip_count"] == 1
+    clip = final["clips"][0]
+    assert [event["label"] for event in clip["source_events"]] == [
+        "个人击杀计数 K1",
+        "个人击杀计数 K2",
+    ]
+    assert clip["output_start"] == 0.0
+    assert clip["output_end"] == pytest.approx(clip["end"] - clip["start"], abs=0.05)
+    assert final["duration_sec"] == pytest.approx(clip["output_end"], abs=0.6)

@@ -138,19 +138,17 @@ class SubtitleConfig(BaseModel):
 
 
 class ClipConfig(BaseModel):
-    """片段裁剪参数。
-
-    播报出现在击杀**之后** 1~2 秒，所以前摇（pre）要比后摇长，
-    否则片段会从"击杀已经打完"开始。默认值来自蓝图的初始实验参数，需按真实样本调整。
-    """
+    """片段裁剪参数；播报锚点单独向前补偿其显示滞后。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    default_pre: float = Field(default=12.0, ge=0.0)
-    default_post: float = Field(default=8.0, ge=0.0)
+    default_pre: float = Field(default=3.0, ge=0.0)
+    default_post: float = Field(default=3.0, ge=0.0)
     per_event_pre: dict[str, float] = Field(default_factory=dict)
     per_event_post: dict[str, float] = Field(default_factory=dict)
     merge_overlap: bool = True
+    merge_gap_sec: float = Field(default=2.0, ge=0.0)
+    broadcast_lag_sec: float = Field(default=1.5, ge=0.0, le=5.0)
     max_total_sec: float = Field(default=0.0, ge=0.0)
     min_segment_sec: float = Field(default=1.0, gt=0.0)
     crf: int = Field(default=23, ge=0, le=51)

@@ -51,10 +51,24 @@ def test_diff_counts_rollback_does_not_double_count():
     assert [m.timestamp for m in diff_counts(readings)] == [1.0, 4.0]
 
 
-def test_diff_counts_spreads_multi_kill():
+def test_diff_counts_preserves_multi_kill_uncertainty_interval():
     moments = diff_counts([(0.0, 2), (1.0, 4)])
-    assert [m.timestamp for m in moments] == [0.5, 1.0]
-    assert [m.count for m in moments] == [4, 4]
+    assert len(moments) == 1
+    assert moments[0].timestamp == 0.5
+    assert moments[0].count == 4
+    assert moments[0].change_count == 2
+    assert moments[0].uncertain_start == 0.0
+    assert moments[0].uncertain_end == 1.0
+    assert moments[0].needs_review is True
+
+
+def test_diff_counts_single_increment_has_no_uncertainty_interval():
+    moment = diff_counts([(1.0, 3), (2.0, 4)])[0]
+    assert moment.timestamp == 2.0
+    assert moment.change_count == 1
+    assert moment.uncertain_start is None
+    assert moment.uncertain_end is None
+    assert moment.needs_review is False
 
 
 def test_diff_counts_ignores_huge_jump():
@@ -80,6 +94,20 @@ def test_scan_ratio_and_dict():
     assert data["kills"][0]["count"] == 4
 
 
+def test_scan_dict_counts_counter_increments_not_time_intervals():
+    scan = KillCounterScan(
+        KillRect(0.1, 0.2, 0.3, 0.4),
+        [KillMoment(2.0, 5, change_count=2, uncertain_start=1.0,
+                    uncertain_end=3.0, needs_review=True)],
+        10,
+        9,
+    )
+    data = scan.as_dict()
+    assert data["kill_count"] == 2
+    assert len(data["kills"]) == 1
+    assert data["kills"][0]["needs_review"] is True
+
+
 def test_moments_to_events():
     events = moments_to_events([KillMoment(12.5, 7)])
     assert len(events) == 1
@@ -87,6 +115,19 @@ def test_moments_to_events():
     assert events[0].tier == 1
     assert events[0].raw_text == "K7"
     assert events[0].frame_index == 375
+    assert events[0].anchor_source == "kills"
+
+
+def test_moments_to_events_marks_multi_jump_uncertain():
+    event = moments_to_events(
+        [KillMoment(2.0, 5, change_count=2, uncertain_start=1.5,
+                    uncertain_end=2.5, needs_review=True)]
+    )[0]
+    assert event.change_count == 2
+    assert event.uncertain_start == 1.5
+    assert event.uncertain_end == 2.5
+    assert event.needs_review is True
+    assert event.anchor_source == "kills"
 
 
 def test_load_moments_roundtrip(tmp_path):
@@ -95,10 +136,17 @@ def test_load_moments_roundtrip(tmp_path):
     path = tmp_path / "kills.json"
     path.write_text(json.dumps(
         KillCounterScan(KillRect(0.1, 0.2, 0.3, 0.4),
-                        [KillMoment(1.0, 4), KillMoment(2.5, 5)], 10, 9).as_dict()
+                        [KillMoment(1.0, 4), KillMoment(
+                            2.5, 5, change_count=2, uncertain_start=2.0,
+                            uncertain_end=3.0, needs_review=True,
+                        )], 10, 9).as_dict()
     ), encoding="utf-8")
     loaded = load_moments(path)
     assert [(m.timestamp, m.count) for m in loaded] == [(1.0, 4), (2.5, 5)]
+    assert loaded[1].change_count == 2
+    assert loaded[1].uncertain_start == 2.0
+    assert loaded[1].uncertain_end == 3.0
+    assert loaded[1].needs_review is True
 
 
 def test_scan_low_read_ratio_raises(monkeypatch):

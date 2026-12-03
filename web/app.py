@@ -80,7 +80,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         bgm_video: UploadFile | None = File(None),
         anchor: str = Form("broadcast"),
         kill_pre: float = Form(3.0),
-        kill_post: float = Form(2.0),
+        kill_post: float = Form(3.0),
     ) -> JSONResponse:
         if len(videos) > MAX_VIDEOS:
             raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")

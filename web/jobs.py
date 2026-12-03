@@ -57,11 +57,18 @@ class JobError(RuntimeError):
 
 @dataclass
 class JobClip:
+    clip_id: str
     video: str
     event_type: str
     label: str
     timestamp: float
     confidence: float
+    start: float
+    end: float
+    output_start: float
+    output_end: float
+    needs_review: bool = False
+    source_events: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -82,7 +89,7 @@ class Job:
     work_dir: Path | None = None
     anchor: str = "broadcast"
     kill_pre: float = 3.0
-    kill_post: float = 2.0
+    kill_post: float = 3.0
 
     def snapshot(self) -> dict:
         return {
@@ -101,11 +108,18 @@ class Job:
             "kill_post": self.kill_post,
             "clips": [
                 {
+                    "clip_id": c.clip_id,
                     "video": c.video,
                     "event_type": c.event_type,
                     "label": c.label,
                     "timestamp": round(c.timestamp, 2),
                     "confidence": round(c.confidence, 3),
+                    "start": round(c.start, 2),
+                    "end": round(c.end, 2),
+                    "output_start": round(c.output_start, 2),
+                    "output_end": round(c.output_end, 2),
+                    "needs_review": c.needs_review,
+                    "source_events": c.source_events,
                 }
                 for c in self.clips
             ],
@@ -127,7 +141,7 @@ class JobManager:
     # ---------- 对外接口 ----------
     def submit(self, video_paths: list[Path], bgm_path: Path | None = None,
                bgm_source: str = "", anchor: str = "broadcast",
-               kill_pre: float = 3.0, kill_post: float = 2.0) -> Job:
+               kill_pre: float = 3.0, kill_post: float = 3.0) -> Job:
         if not video_paths:
             raise JobError("没有收到视频文件")
         if len(video_paths) > MAX_VIDEOS:
@@ -209,17 +223,34 @@ class JobManager:
         if not all_plans:
             raise JobError(self._no_anchor_hint(job))
 
-        job_clips = [
-            JobClip(
-                video=path.name,
-                event_type=plan.event_type,
-                label=plan.label,
-                timestamp=plan.event_time,
-                confidence=1.0,
-            )
-            for path, _meta, plans in plans_by_video
-            for plan in plans
-        ]
+        job_clips = []
+        output_time = 0.0
+        for path, _meta, plans in plans_by_video:
+            for plan_index, plan in enumerate(plans):
+                job_clips.append(
+                    JobClip(
+                        clip_id=f"{path.stem}:{plan_index:03d}",
+                        video=path.name,
+                        event_type=plan.event_type,
+                        label=plan.label,
+                        timestamp=(
+                            plan.anchor_time if plan.anchor_time is not None else plan.event_time
+                        ),
+                        confidence=max(
+                            (float(source["confidence"]) for source in plan.source_events),
+                            default=0.0,
+                        ),
+                        start=plan.start,
+                        end=plan.end,
+                        output_start=output_time,
+                        output_end=output_time + plan.duration,
+                        needs_review=any(
+                            bool(source["needs_review"]) for source in plan.source_events
+                        ),
+                        source_events=plan.source_events,
+                    )
+                )
+                output_time += plan.duration
         self._update(job, clips=job_clips)
 
         # 2) 裁剪。素材规格不一致时统一到代表规格（缩放+补边，不裁内容）
@@ -289,52 +320,68 @@ class JobManager:
         from kingclip.video.probe import probe
 
         if job.anchor == "kills":
-            from kingclip.kill_counter import KillCounterError, scan_kill_counter
+            from kingclip.kill_counter import (
+                KillCounterError,
+                moments_to_events,
+                scan_kill_counter,
+            )
 
             meta = probe(path)
             try:
                 scan = scan_kill_counter(meta)
             except KillCounterError as exc:
                 raise JobError(str(exc)) from exc
-            plans = [
-                ClipPlan(
-                    event_type="kill",
-                    event_time=m.timestamp,
-                    start=max(0.0, round(m.timestamp - job.kill_pre, 3)),
-                    end=round(m.timestamp + job.kill_post, 3),
-                    label=f"击杀 K{m.count}",
-                )
-                for m in scan.moments
-            ]
+            clip_cfg = cfg.clip.model_copy(
+                update={
+                    "default_pre": job.kill_pre,
+                    "default_post": job.kill_post,
+                    "per_event_pre": {},
+                    "per_event_post": {},
+                    "broadcast_lag_sec": 0.0,
+                }
+            )
+            plans = plan_clips(
+                moments_to_events(scan.moments), clip_cfg, meta.duration_sec
+            )
             self._update(
                 job,
-                message=f"{path.name}：读到 {len(scan.moments)} 次击杀"
+                message=f"{path.name}：检测到 "
+                        f"{sum(m.change_count for m in scan.moments)} 次个人计数增长，"
+                        f"{sum(m.change_count > 1 for m in scan.moments)} 段时间区间待复核"
                         f"（计数 {scan.moments[0].count}→{scan.moments[-1].count}，"
                         f"读取率 {scan.read_ratio:.0%}）",
             )
             return plans, meta
 
         if job.anchor == "score":
-            from kingclip.scoreboard import ScoreboardError, scan_scoreboard
+            from kingclip.scoreboard import (
+                ScoreboardError,
+                marks_to_events,
+                scan_scoreboard,
+            )
 
             meta = probe(path)
             try:
                 scan = scan_scoreboard(meta)
             except ScoreboardError as exc:
                 raise JobError(str(exc)) from exc
-            plans = [
-                ClipPlan(
-                    event_type="kill",
-                    event_time=m.timestamp,
-                    start=max(0.0, round(m.timestamp - job.kill_pre, 3)),
-                    end=round(m.timestamp + job.kill_post, 3),
-                    label=f"比分 {m.score[0]}vs{m.score[1]}",
-                )
-                for m in scan.marks
-            ]
+            clip_cfg = cfg.clip.model_copy(
+                update={
+                    "default_pre": job.kill_pre,
+                    "default_post": job.kill_post,
+                    "per_event_pre": {},
+                    "per_event_post": {},
+                    "broadcast_lag_sec": 0.0,
+                }
+            )
+            plans = plan_clips(
+                marks_to_events(scan.marks), clip_cfg, meta.duration_sec
+            )
             self._update(
                 job,
-                message=f"{path.name}：读到 {len(scan.marks)} 次击杀"
+                message=f"{path.name}：检测到 "
+                        f"{sum(m.change_count for m in scan.marks)} 次比分增长，"
+                        f"{sum(m.change_count > 1 for m in scan.marks)} 段时间区间待复核"
                         f"（比分 {scan.marks[0].score[0]}vs{scan.marks[0].score[1]}"
                         f"→{scan.marks[-1].score[0]}vs{scan.marks[-1].score[1]}，"
                         f"读取率 {scan.read_ratio:.0%}）",

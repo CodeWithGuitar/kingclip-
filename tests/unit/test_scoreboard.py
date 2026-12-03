@@ -132,17 +132,32 @@ def test_diff_none_is_skipped_without_moving_baseline():
     assert marks[0].timestamp == 1.0
 
 
-def test_diff_teamfight_delta_two_spread_over_time():
+def test_diff_teamfight_delta_two_preserves_uncertainty_interval():
     marks = diff_scores([(0.0, (3, 0)), (1.0, (3, 2))])
-    assert len(marks) == 2
-    assert [m.timestamp for m in marks] == [0.5, 1.0]
-    assert all(m.side == "right" for m in marks)
+    assert len(marks) == 1
+    assert marks[0].timestamp == 0.5
+    assert marks[0].change_count == 2
+    assert marks[0].uncertain_start == 0.0
+    assert marks[0].uncertain_end == 1.0
+    assert marks[0].needs_review is True
+    assert marks[0].side == "right"
 
 
 def test_diff_both_sides_delta_two():
     marks = diff_scores([(0.0, (3, 0)), (1.0, (4, 1))])
-    assert len(marks) == 2
-    assert all(m.side == "both" for m in marks)
+    assert len(marks) == 1
+    assert marks[0].side == "both"
+    assert marks[0].change_count == 2
+    assert marks[0].needs_review is True
+
+
+def test_diff_single_score_increment_has_exact_observed_boundary():
+    mark = diff_scores([(0.0, (3, 0)), (1.0, (4, 0))])[0]
+    assert mark.timestamp == 1.0
+    assert mark.change_count == 1
+    assert mark.uncertain_start is None
+    assert mark.uncertain_end is None
+    assert mark.needs_review is False
 
 
 def test_diff_no_change_records_nothing():
@@ -249,6 +264,19 @@ def test_score_scan_ratio_and_dict():
     assert d["kills"][0]["score"] == [4, 0]
 
 
+def test_score_scan_dict_counts_score_increments_not_time_intervals():
+    scan = ScoreScan(
+        ScoreRect(0.1, 0.2, 0.3, 0.4),
+        [sb.KillMark(2.0, "right", (4, 2), 2, 1.0, 3.0, True)],
+        frames=10,
+        reads=8,
+    )
+    data = scan.as_dict()
+    assert data["kill_count"] == 2
+    assert len(data["kills"]) == 1
+    assert data["kills"][0]["needs_review"] is True
+
+
 def test_score_scan_zero_frames_is_safe():
     assert ScoreScan(ScoreRect(0, 0, 1, 1), [], 0, 0).read_ratio == 0.0
 
@@ -268,6 +296,17 @@ def test_marks_to_events_keeps_tier_low():
 
 def test_marks_to_events_tier_override():
     assert marks_to_events([mark(1.0)], tier=3)[0].tier == 3
+
+
+def test_marks_to_events_preserves_uncertain_interval():
+    event = marks_to_events(
+        [sb.KillMark(2.0, "right", (4, 2), 2, 1.0, 2.5, True)]
+    )[0]
+    assert event.anchor_source == "score"
+    assert event.change_count == 2
+    assert event.uncertain_start == 1.0
+    assert event.uncertain_end == 2.5
+    assert event.needs_review is True
 
 
 def test_merge_anchors_drops_duplicate_keeps_broadcast():

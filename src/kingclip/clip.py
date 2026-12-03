@@ -40,6 +40,8 @@ class ClipPlan:
     end: float
     label: str = ""
     merged_types: list[str] = field(default_factory=list)
+    anchor_time: float | None = None
+    source_events: list[dict] = field(default_factory=list)
 
     @property
     def duration(self) -> float:
@@ -50,10 +52,12 @@ class ClipPlan:
             "event_type": self.event_type,
             "label": self.label,
             "event_time": round(self.event_time, 2),
+            "anchor_time": round(self.anchor_time, 2) if self.anchor_time is not None else None,
             "start": round(self.start, 2),
             "end": round(self.end, 2),
             "duration": self.duration,
             "merged_types": self.merged_types,
+            "source_events": self.source_events,
         }
 
 
@@ -78,22 +82,28 @@ class ClipResult:
     total_duration: float
 
     def as_dict(self) -> dict:
+        segments = []
+        output_time = 0.0
+        for idx, segment in enumerate(self.segments):
+            item = {
+                **segment.plan.as_dict(),
+                "clip_id": f"segment_{idx:03d}",
+                "output_start": round(output_time, 3),
+                "output_end": round(output_time + segment.duration, 3),
+                "path": str(segment.path),
+                "measured_duration": round(segment.duration, 3),
+                "duration_error": segment.duration_error,
+                "has_audio": segment.has_audio,
+                "av_offset": round(segment.duration - segment.source_duration, 3),
+            }
+            segments.append(item)
+            output_time += segment.duration
         return {
             "plan_count": len(self.plans),
             "segment_count": len(self.segments),
             "output": str(self.output_path) if self.output_path else None,
             "total_duration": round(self.total_duration, 2),
-            "segments": [
-                {
-                    **s.plan.as_dict(),
-                    "path": str(s.path),
-                    "measured_duration": round(s.duration, 3),
-                    "duration_error": s.duration_error,
-                    "has_audio": s.has_audio,
-                    "av_offset": round(s.duration - s.source_duration, 3),
-                }
-                for s in self.segments
-            ],
+            "segments": segments,
         }
 
 
@@ -119,6 +129,17 @@ def load_events(path: str | Path) -> list[Event]:
                 frame_index=int(raw.get("frame_index", 0)),
                 end_timestamp=float(raw.get("end_timestamp", raw["timestamp"])),
                 screenshot_path=raw.get("screenshot_path"),
+                needs_review=bool(raw.get("needs_review", False)),
+                anchor_source=str(raw.get("anchor_source", "broadcast")),
+                change_count=int(raw.get("change_count", 1)),
+                uncertain_start=(
+                    float(raw["uncertain_start"])
+                    if raw.get("uncertain_start") is not None else None
+                ),
+                uncertain_end=(
+                    float(raw["uncertain_end"])
+                    if raw.get("uncertain_end") is not None else None
+                ),
             )
         )
     return events
@@ -134,13 +155,33 @@ def plan_clips(
         return []
 
     plans: list[ClipPlan] = []
-    for event in events:
+    for event_index, event in enumerate(events):
         pre = config.pre_for(event.event_type)
         post = config.post_for(event.event_type)
-        start = max(0.0, event.timestamp - pre)
-        end = min(video_duration, event.timestamp + post)
+        lag = config.broadcast_lag_sec if event.anchor_source == "broadcast" else 0.0
+        anchor_time = max(0.0, event.timestamp - lag)
+        interval_start = event.uncertain_start
+        interval_end = event.uncertain_end
+        start = max(0.0, (interval_start if interval_start is not None else anchor_time) - pre)
+        end = min(video_duration, (interval_end if interval_end is not None else event.timestamp) + post)
         if end - start < config.min_segment_sec:
             continue
+        source_event = {
+            "id": event_index,
+            "event_type": event.event_type,
+            "label": event.label or event.event_type,
+            "timestamp": round(event.timestamp, 2),
+            "anchor_time": round(anchor_time, 2),
+            "anchor_source": event.anchor_source,
+            "confidence": round(event.confidence, 4),
+            "needs_review": event.needs_review or event.change_count > 1,
+            "change_count": event.change_count,
+            "uncertain_start": (
+                round(interval_start, 2) if interval_start is not None else None
+            ),
+            "uncertain_end": round(interval_end, 2) if interval_end is not None else None,
+            "raw_text": event.raw_text,
+        }
         plans.append(
             ClipPlan(
                 event_type=event.event_type,
@@ -149,6 +190,8 @@ def plan_clips(
                 end=end,
                 label=event.label or event.event_type,
                 merged_types=[event.event_type],
+                anchor_time=anchor_time,
+                source_events=[source_event],
             )
         )
 
@@ -158,9 +201,14 @@ def plan_clips(
         merged: list[ClipPlan] = [plans[0]]
         for plan in plans[1:]:
             last = merged[-1]
-            if plan.start <= last.end + 1e-6:
+            if plan.start <= last.end + config.merge_gap_sec + 1e-6:
                 last.end = max(last.end, plan.end)
                 last.event_time = min(last.event_time, plan.event_time)
+                last.anchor_time = min(
+                    last.anchor_time if last.anchor_time is not None else last.event_time,
+                    plan.anchor_time if plan.anchor_time is not None else plan.event_time,
+                )
+                last.source_events.extend(plan.source_events)
                 if plan.event_type not in last.merged_types:
                     last.merged_types.append(plan.event_type)
                     last.event_type = "+".join(last.merged_types)
