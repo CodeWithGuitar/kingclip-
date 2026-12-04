@@ -131,6 +131,7 @@ def test_jobs_are_user_isolated(client):
 
 
 def test_anonymous_jobs_not_visible_to_logged_in_user(client):
+    """历史遗留的匿名任务不属于任何账号，登录后不应看到。"""
     manager = client.app.state.manager
     anon_job = manager.submit([__file__], anchor="kills", user_id="")
     _register(client)
@@ -138,12 +139,10 @@ def test_anonymous_jobs_not_visible_to_logged_in_user(client):
     assert anon_job.id not in [j["id"] for j in data["jobs"]]
 
 
-def test_anonymous_jobs_visible_when_signed_out(client):
-    manager = client.app.state.manager
-    anon_job = manager.submit([__file__], anchor="kills", user_id="")
-    data = client.get("/api/v1/jobs").json()
-    assert data["signed_in"] is False
-    assert anon_job.id in [j["id"] for j in data["jobs"]]
+def test_jobs_list_requires_login(client):
+    """登录后才能使用：未登录一律 401，不返回任何任务。"""
+    resp = client.get("/api/v1/jobs")
+    assert resp.status_code == 401
 
 
 def test_project_create_and_list(client):
@@ -200,8 +199,11 @@ def test_legacy_health_still_works(client):
 
 
 def test_legacy_job_endpoint_still_works(client):
+    """旧接口保持可用，但同样要求登录且只返回自己的任务。"""
+    _register(client, "legacytester")
+    user_id = client.get("/api/v1/me").json()["user"]["id"]
     manager = client.app.state.manager
-    job = manager.submit([__file__], anchor="kills", user_id="")
+    job = manager.submit([__file__], anchor="kills", user_id=user_id)
     resp = client.get(f"/api/jobs/{job.id}")
     assert resp.status_code == 200
     assert resp.json()["id"] == job.id

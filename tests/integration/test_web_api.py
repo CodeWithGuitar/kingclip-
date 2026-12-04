@@ -18,8 +18,14 @@ TIMEOUT_SEC = 180
 
 @pytest.fixture(scope="module")
 def client(tmp_path_factory):
+    """登录后才能使用，所以 fixture 里先注册并登录一个测试账号。"""
     app = create_app(tmp_path_factory.mktemp("web_root"))
     with TestClient(app) as c:
+        resp = c.post(
+            "/api/v1/auth/register",
+            json={"username": "webtester", "password": "password123"},
+        )
+        assert resp.status_code == 200, resp.text
         yield c
     app.state.manager.shutdown()
 
@@ -363,6 +369,10 @@ def test_reference_upload_in_unicode_work_root_is_accepted(synth_video, tmp_path
     monkeypatch.setattr("kingclip.kill_counter.scan_kill_counter", fail_scan)
     try:
         with TestClient(app) as localized_client:
+            localized_client.post(
+                "/api/v1/auth/register",
+                json={"username": "localtester", "password": "password123"},
+            )
             video, _truth = synth_video
             with video.open("rb") as source, video.open("rb") as reference:
                 response = localized_client.post(

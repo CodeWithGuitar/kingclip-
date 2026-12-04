@@ -127,6 +127,10 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         if kill_pre + kill_post <= 0:
             raise HTTPException(400, "左右时长之和必须大于 0")
 
+        # 产品规则：登录后才能使用。未登录直接拒绝，不靠前端隐藏按钮。
+        if auth.resolve_session(request.cookies.get(SESSION_COOKIE)) is None:
+            raise HTTPException(401, "请先登录后再提交剪辑任务")
+
         key = (idempotency_key or "").strip()
         if len(key) > 128:
             raise HTTPException(400, "提交标识过长")
@@ -190,12 +194,19 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 with submissions_lock:
                     submissions.pop(key, None)
 
-    @app.get("/api/jobs/{job_id}")
-    def get_job(job_id: str) -> dict:
+    def _owned_job(job_id: str, request: Request):
+        """取任务并校验归属。未登录或不属于自己的任务一律 404，不泄露存在性。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
         job = manager.get(job_id)
-        if job is None:
+        if job is None or (job.user_id or "") != user.id:
             raise HTTPException(404, "任务不存在")
-        return job.snapshot()
+        return job
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str, request: Request) -> dict:
+        return _owned_job(job_id, request).snapshot()
 
     def _pick_output(job, edit: bool) -> Path | None:
         """edit=1 时优先返回精剪成片，没有就退回自动粗剪成片。"""
@@ -206,10 +217,8 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         return job.output_path
 
     @app.get("/api/jobs/{job_id}/video")
-    def get_video(job_id: str, edit: int = 0) -> FileResponse:
-        job = manager.get(job_id)
-        if job is None:
-            raise HTTPException(404, "成片还没准备好")
+    def get_video(job_id: str, request: Request, edit: int = 0) -> FileResponse:
+        job = _owned_job(job_id, request)
         target = _pick_output(job, bool(edit))
         if target is None:
             raise HTTPException(404, "成片还没准备好")
@@ -223,9 +232,9 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/jobs/{job_id}/sources/{source_id}/video")
-    def get_source_video(job_id: str, source_id: str) -> FileResponse:
-        job = manager.get(job_id)
-        if job is None or job.status != "done":
+    def get_source_video(job_id: str, source_id: str, request: Request) -> FileResponse:
+        job = _owned_job(job_id, request)
+        if job.status != "done":
             raise HTTPException(404, "原始素材不可用")
         source_index = next(
             (index for index, source in enumerate(job.sources)
@@ -251,9 +260,9 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/jobs/{job_id}/download")
-    def download(job_id: str, edit: int = 0) -> FileResponse:
-        job = manager.get(job_id)
-        target = _pick_output(job, bool(edit)) if job is not None else None
+    def download(job_id: str, request: Request, edit: int = 0) -> FileResponse:
+        job = _owned_job(job_id, request)
+        target = _pick_output(job, bool(edit))
         if target is None or not target.exists():
             raise HTTPException(404, "成片还没准备好")
         return FileResponse(

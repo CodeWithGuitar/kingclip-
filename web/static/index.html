@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=refstyle-14" />
+<link rel="stylesheet" href="/style.css?v=onboard-16" />
 </head>
 <body>
 <header class="topbar">
@@ -22,66 +22,70 @@
 </header>
 
 <main>
-  <!-- 首页：先讲清楚这是什么、怎么用，再引导登录 -->
-  <section class="workspace-view" id="landing-view">
-    <section class="hero">
-      <span class="hero-kicker">王者荣耀 · 录屏自动精剪</span>
-      <h2 class="hero-title">40 分钟的录屏，<br />变成一条能直接发的高光</h2>
-      <p class="hero-sub">
-        自动找出击杀瞬间，按参考视频的节奏卡点，配好音乐直接出片。
-        识别和剪辑都在你本机完成，录屏不上传服务器。
+  <!-- 未登录引导：三层卡片，登录后才进入工作台 -->
+  <section class="onboarding hidden" id="onboarding" aria-label="产品介绍">
+    <div class="onboard-progress" role="tablist" aria-label="介绍层级">
+      <button type="button" class="onboard-dot active" data-step="0" role="tab" aria-selected="true" aria-label="第一层：产品定位"></button>
+      <button type="button" class="onboard-dot" data-step="1" role="tab" aria-selected="false" aria-label="第二层：一键剪辑"></button>
+      <button type="button" class="onboard-dot" data-step="2" role="tab" aria-selected="false" aria-label="第三层：一键精剪"></button>
+    </div>
+
+    <!-- 第一层：标语 + 核心定位 -->
+    <article class="onboard-card" data-card="0">
+      <span class="onboard-kicker">王者荣耀 · 录屏自动精剪</span>
+      <h2 class="onboard-slogan">把 40 分钟的录屏<br />变成一条能直接发的高光</h2>
+      <p class="onboard-lead">
+        不用再拖进度条找那几秒。系统自动认出你的击杀瞬间，剪成带背景音乐的短视频。
       </p>
-      <div class="hero-actions">
-        <button class="primary hero-cta" id="landing-start" type="button">开始剪辑</button>
-        <button class="ghost" id="landing-login" type="button">登录 / 注册</button>
-      </div>
-      <ul class="hero-points">
-        <li><b>自动找高光</b><span>读击杀计数或播报文字，不用手动拖进度条</span></li>
-        <li><b>50 种滤镜 · 58 种转场</b><span>调色与转场真实写入成片，不只是预览</span></li>
-        <li><b>纯本地运行</b><span>不需要显卡，10 分钟素材约 2 分钟出片</span></li>
+      <ul class="onboard-points">
+        <li><b>自动找高光</b><span>读击杀计数或播报文字，击杀发生的那一刻被精确记录</span></li>
+        <li><b>按节奏卡点</b><span>参考视频的鼓点决定切点，剪出来有节奏感</span></li>
+        <li><b>本机完成</b><span>识别和剪辑都在你的电脑跑，录屏不上传服务器</span></li>
       </ul>
-    </section>
+      <div class="onboard-foot">
+        <span class="onboard-hint">1 / 3</span>
+        <button type="button" class="primary onboard-next" data-next="1">下一步</button>
+      </div>
+    </article>
 
-    <section class="card landing-block">
-      <div class="card-head">
-        <h2>三步出片</h2>
-        <span class="hint">全程只需要做三个决定</span>
+    <!-- 第二层：交流互动 + 一键剪辑 + 精剪 -->
+    <article class="onboard-card hidden" data-card="1">
+      <span class="onboard-kicker">第二层 · 交流互动与一键剪辑</span>
+      <h2 class="onboard-slogan">放进去就出片<br />出来还能自己改</h2>
+      <p class="onboard-lead">
+        全程只需要做三个决定，剩下的交给系统。每一一步都有实时反馈，不用猜它在想什么。
+      </p>
+      <ul class="onboard-points">
+        <li><b>三个决定就能开始</b><span>选录屏、选怎么找击杀、挑背景音乐，点一下开始</span></li>
+        <li><b>进度全程可见</b><span>排队、识别、裁剪、拼接、混音，每一步都看得到</span></li>
+        <li><b>出片后进精剪</b><span>51 种滤镜、59 种转场，裁切、分割、排序、变速都能自己调</span></li>
+      </ul>
+      <div class="onboard-foot">
+        <button type="button" class="ghost onboard-prev" data-prev="0">上一步</button>
+        <span class="onboard-hint">2 / 3</span>
+        <button type="button" class="primary onboard-next" data-next="2">下一步</button>
       </div>
-      <ol class="steps-list">
-        <li>
-          <span class="step-num">1</span>
-          <div>
-            <strong>放录屏，选怎么找击杀</strong>
-            <p>选 1~8 段横屏录屏；识别方式选「个人击杀计数」或「击杀播报文字」。</p>
-          </div>
-        </li>
-        <li>
-          <span class="step-num">2</span>
-          <div>
-            <strong>挑背景音乐</strong>
-            <p>不加音乐、上传音乐文件，或传一段参考视频自动提取音轨并按其节奏切片。</p>
-          </div>
-        </li>
-        <li>
-          <span class="step-num">3</span>
-          <div>
-            <strong>等出片，预览下载</strong>
-            <p>排队后自动识别、裁剪、拼接、混音；出片后可进精剪继续调滤镜、转场与裁切。</p>
-          </div>
-        </li>
-      </ol>
-      <button class="primary landing-block-cta" id="landing-start-2" type="button">去剪辑</button>
-    </section>
+    </article>
 
-    <section class="card landing-block" id="landing-auth">
-      <div class="card-head">
-        <h2>账号</h2>
-        <span class="hint">登录后任务会归到你名下，换设备也能找回</span>
+    <!-- 第三层：一键精剪 + 登录引导 -->
+    <article class="onboard-card hidden" data-card="2">
+      <span class="onboard-kicker">第三层 · 一键精剪</span>
+      <h2 class="onboard-slogan">给一段参考视频<br />它照着那个风格剪</h2>
+      <p class="onboard-lead">
+        丢进一段你喜欢的参考视频，系统识别其中的特效、转场、音乐节奏与卡点，
+        然后用同样的风格自动剪辑你的原始素材。
+      </p>
+      <ul class="onboard-points">
+        <li><b>识别风格</b><span>切点位置、转场类型、整体调色、BPM 与卡点率</span></li>
+        <li><b>自动套用</b><span>识别结果一键套到你的片段上，导出时真实写入成片</span></li>
+        <li><b>能力边界</b><span>粒子、光效、贴纸这类素材特效无法模仿，其余都能学</span></li>
+      </ul>
+      <div class="onboard-foot onboard-foot-final">
+        <button type="button" class="ghost onboard-prev" data-prev="1">上一步</button>
+        <button type="button" class="primary onboard-login" id="onboard-login">登录后开始使用</button>
       </div>
-      <div id="landing-auth-body">
-        <p class="muted">正在读取登录状态…</p>
-      </div>
-    </section>
+      <p class="onboard-note">还没有账号？点登录后可直接注册，用用户名和密码即可。</p>
+    </article>
   </section>
 
   <div id="auto-view" class="workspace-view hidden">
@@ -474,6 +478,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=refstyle-14"></script>
+<script src="/app.js?v=onboard-16"></script>
 </body>
 </html>

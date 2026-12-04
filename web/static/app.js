@@ -465,20 +465,17 @@ async function refreshMe() {
     if (resp.status === 401) {
       state.user = null;
       renderAuthState();
-      renderLandingAuth();
       return null;
     }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     state.user = data.user;
     renderAuthState();
-    renderLandingAuth();
     return data.user;
   } catch (err) {
     // 认证服务不可用时按未登录处理，不阻塞剪辑主流程
     state.user = null;
     renderAuthState();
-    renderLandingAuth();
     return null;
   }
 }
@@ -516,8 +513,8 @@ async function submitAuth(event) {
     $("login-status").textContent = `已登录：${data.user.display_name || data.user.username}`;
     $("auth-password").value = "";
     loginDialog.close();
-    renderLandingAuth();
     showDemoToast(`欢迎，${data.user.display_name || data.user.username}`);
+    showStudio();
     loadHistory();
   } catch (err) {
     showAuthError(err.message);
@@ -559,8 +556,8 @@ $("account-logout").addEventListener("click", async () => {
   state.user = null;
   renderAuthState();
   accountDialog.close();
-  renderLandingAuth();
   showDemoToast("已退出登录");
+  showOnboarding();
   loadHistory();
 });
 
@@ -1575,215 +1572,73 @@ $("editor-export").addEventListener("click", async () => {
   }
 });
 
-/* ---------- 视图切换：首页 / 工作台 ---------- */
-function showView(view) {
-  const isStudio = view === "studio";
-  $("landing-view").classList.toggle("hidden", isStudio);
-  $("auto-view").classList.toggle("hidden", !isStudio);
+/* ---------- 滤镜与转场（预设目录来自后端，导出时真实生效） ---------- */
+state.presets = { looks: [], transitions: [] };
+state.lookGroup = "全部";
+
+/* ---------- 引导页：未登录展示，登录后进入工作台 ---------- */
+state.onboardStep = 0;
+
+function showOnboarding() {
+  $("onboarding").classList.remove("hidden");
+  $("auto-view").classList.add("hidden");
   $("editor-view").classList.add("hidden");
-  if (isStudio) document.body.classList.add("studio-mode");
-  else document.body.classList.remove("studio-mode");
+  document.body.classList.remove("studio-mode");
+  renderOnboardingStep();
   window.scrollTo({ top: 0, behavior: "auto" });
-  if (!isStudio) renderLandingAuth();
 }
 
-/** 首页的账号卡片：未登录给两个按钮，已登录显示是谁。 */
-function renderLandingAuth() {
-  const body = $("landing-auth-body");
-  if (!body) return;
-  body.textContent = "";
-  if (state.user) {
-    const wrap = document.createElement("div");
-    wrap.className = "landing-account";
-    const name = document.createElement("strong");
-    name.textContent = state.user.display_name || state.user.username;
-    const meta = document.createElement("span");
-    meta.className = "muted small";
-    meta.textContent = state.user.member_until
-      ? `会员有效期至 ${new Date(state.user.member_until * 1000).toLocaleDateString()}`
-      : "免费版 · 会员未开通";
-    wrap.append(name, meta);
-
-    const actions = document.createElement("div");
-    actions.className = "landing-account-actions";
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "ghost";
-    open.textContent = "账号详情";
-    open.addEventListener("click", () => $("login-open").click());
-    const start = document.createElement("button");
-    start.type = "button";
-    start.className = "primary";
-    start.textContent = "开始剪辑";
-    start.addEventListener("click", () => showView("studio"));
-    actions.append(open, start);
-    body.append(wrap, actions);
-    return;
-  }
-  const p = document.createElement("p");
-  p.className = "muted";
-  p.textContent = "不登录也能用，任务记录会留在本机。登录后任务会归到你名下。";
-  const actions = document.createElement("div");
-  actions.className = "landing-account-actions";
-  const login = document.createElement("button");
-  login.type = "button";
-  login.className = "primary";
-  login.textContent = "登录";
-  login.addEventListener("click", () => {
-    setAuthMode("login");
-    loginDialog.showModal();
-  });
-  const register = document.createElement("button");
-  register.type = "button";
-  register.className = "ghost";
-  register.textContent = "注册新账号";
-  register.addEventListener("click", () => {
-    setAuthMode("register");
-    loginDialog.showModal();
-  });
-  actions.append(login, register);
-  body.append(p, actions);
+function showStudio() {
+  $("onboarding").classList.add("hidden");
+  $("auto-view").classList.remove("hidden");
+  document.body.classList.add("studio-mode");
+  window.scrollTo({ top: 0, behavior: "auto" });
 }
 
-$("landing-start").addEventListener("click", () => showView("studio"));
-$("landing-start-2").addEventListener("click", () => showView("studio"));
-$("landing-login").addEventListener("click", () => {
-  if (state.user) {
-    $("login-open").click();
-    return;
-  }
+function renderOnboardingStep() {
+  document.querySelectorAll("[data-card]").forEach((card) => {
+    const active = Number(card.dataset.card) === state.onboardStep;
+    card.classList.toggle("hidden", !active);
+  });
+  document.querySelectorAll(".onboard-dot").forEach((dot) => {
+    const active = Number(dot.dataset.step) === state.onboardStep;
+    dot.classList.toggle("active", active);
+    dot.setAttribute("aria-selected", String(active));
+  });
+}
+
+function goOnboardingStep(step) {
+  const total = document.querySelectorAll("[data-card]").length;
+  state.onboardStep = Math.max(0, Math.min(total - 1, Number(step)));
+  renderOnboardingStep();
+}
+
+document.querySelectorAll(".onboard-next").forEach((button) => {
+  button.addEventListener("click", () => goOnboardingStep(button.dataset.next));
+});
+document.querySelectorAll(".onboard-prev").forEach((button) => {
+  button.addEventListener("click", () => goOnboardingStep(button.dataset.prev));
+});
+document.querySelectorAll(".onboard-dot").forEach((dot) => {
+  dot.addEventListener("click", () => goOnboardingStep(dot.dataset.step));
+});
+
+$("onboard-login").addEventListener("click", () => {
   setAuthMode("login");
+  $("login-status").textContent = "未登录";
+  $("auth-error").classList.add("hidden");
   loginDialog.showModal();
-});
-$("studio-home").addEventListener("click", () => showView("landing"));
-
-/* ---------- 参考风格：分析参考视频并一键套用 ---------- */
-state.refStyle = null;
-
-const refInput = $("refstyle-input");
-const refRun = $("refstyle-run");
-
-refInput.addEventListener("change", () => {
-  const file = refInput.files?.[0];
-  $("refstyle-name").textContent = file ? `${file.name} · ${fmtSize(file.size)}` : "未选择";
-  refRun.disabled = !file;
-  $("refstyle-result").classList.add("hidden");
-});
-
-$("refstyle-pick").addEventListener("click", () => refInput.click());
-
-refRun.addEventListener("click", async () => {
-  const file = refInput.files?.[0];
-  if (!file) return;
-  const status = $("refstyle-status");
-  refRun.disabled = true;
-  status.textContent = "正在分析：检测切点、识别转场、比对调色…";
-  try {
-    const form = new FormData();
-    form.append("video", file);
-    const resp = await fetch("/api/v1/reference/analyze", { method: "POST", body: form });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    state.refStyle = data;
-    renderRefStyle(data);
-    status.textContent = `分析完成：${data.source}`;
-  } catch (err) {
-    status.textContent = `分析失败：${err.message}`;
-  } finally {
-    refRun.disabled = false;
-  }
-});
-
-function renderRefStyle(data) {
-  const stats = $("refstyle-stats");
-  stats.textContent = "";
-  const rows = [
-    ["时长", `${Number(data.duration).toFixed(1)} 秒`],
-    ["切点数", `${data.shot_count} 刀`],
-    ["平均镜头", `${Number(data.avg_shot).toFixed(2)} 秒`],
-    ["音乐速度", data.bpm > 0 ? `${Number(data.bpm).toFixed(0)} BPM` : "无音轨"],
-    ["卡点率", `${Math.round(Number(data.beat_aligned_ratio) * 100)}%`],
-  ];
-  rows.forEach(([label, value]) => {
-    const wrap = document.createElement("div");
-    const dt = document.createElement("dt");
-    dt.textContent = label;
-    const dd = document.createElement("dd");
-    dd.textContent = value;
-    wrap.append(dt, dd);
-    stats.appendChild(wrap);
-  });
-
-  const suggest = $("refstyle-suggest");
-  suggest.textContent = "";
-  const look = data.look;
-  const lookRow = document.createElement("div");
-  const lookLabel = document.createElement("span");
-  lookLabel.textContent = "识别到的调色";
-  const lookValue = document.createElement("strong");
-  lookValue.textContent = look
-    ? `${look.label}（置信 ${Math.round(look.confidence * 100)}%）`
-    : "未能判断";
-  lookRow.append(lookLabel, lookValue);
-
-  const transRow = document.createElement("div");
-  const transLabel = document.createElement("span");
-  transLabel.textContent = "主要转场";
-  const transValue = document.createElement("strong");
-  const kinds = {};
-  (data.transitions || []).forEach((item) => {
-    kinds[item.kind] = (kinds[item.kind] || 0) + 1;
-  });
-  const kindNames = {
-    cut: "硬切", fade: "淡入淡出", dissolve: "溶解",
-    fadeblack: "黑场", fadewhite: "白闪", wipe: "擦除", slide: "滑动", shape: "形状",
-  };
-  transValue.textContent = Object.keys(kinds).length
-    ? Object.entries(kinds)
-        .sort((a, b) => b[1] - a[1])
-        .map(([kind, count]) => `${kindNames[kind] || kind}×${count}`)
-        .join(" · ")
-    : "未检测到转场";
-  transRow.append(transLabel, transValue);
-
-  suggest.append(lookRow, transRow);
-
-  const notes = document.createElement("p");
-  notes.className = "look-note";
-  notes.textContent = (data.notes || []).join(" ");
-  suggest.appendChild(notes);
-
-  $("refstyle-result").classList.remove("hidden");
-}
-
-$("refstyle-apply").addEventListener("click", () => {
-  const data = state.refStyle;
-  if (!data) return;
-  const lookId = data.recommended_look || "original";
-  const transitionId = data.recommended_transition || "none";
-  const look = lookById(lookId);
-  const trans = transitionById(transitionId);
-  state.editorClips.forEach((clip, index) => {
-    clip.look = lookId;
-    // 最后一段没有"下一段"，所以不给它转场
-    clip.transition = index < state.editorClips.length - 1 ? transitionId : "none";
-  });
-  const clip = activeEditorClip();
-  if (clip) applyLookPreview(clip);
-  setEditorStatus(
-    `已套用参考风格：滤镜「${look?.label || "原片"}」` +
-      `、转场「${trans?.label || "无"}」，共 ${state.editorClips.length} 段。导出时生效。`
-  );
-  updateFineControls();
 });
 
 /* 初始化 */
 renderVideoList();
-refreshMe();
+refreshMe().then(() => {
+  /* 未登录 → 每次打开都展示引导；已登录 → 直接进工作台 */
+  if (state.user) showStudio();
+  else showOnboarding();
+});
 loadProviders();
-loadHistory();
 loadPresets();
-showView("landing");
 
 /* 支持 #login / #register 直接打开对应表单（便于分享和自动化检查） */
 if (location.hash === "#register") {

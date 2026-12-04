@@ -7,6 +7,16 @@ from web.app import create_app
 from web.jobs import ANCHORS, Job, JobSource
 
 
+def _login(client):
+    """登录后才能使用：每个需要提交/查询任务的测试都要先登录。"""
+    resp = client.post(
+        "/api/v1/auth/register",
+        json={"username": "reliability", "password": "password123"},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["user"]
+
+
 def test_web_anchor_choices_exclude_team_score():
     assert set(ANCHORS) == {"kills", "broadcast"}
 
@@ -46,6 +56,7 @@ def test_idempotency_key_returns_the_existing_job(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(manager, "submit", submit)
     try:
         with TestClient(app) as client:
+            _login(client)
             headers = {"Idempotency-Key": "retry-me"}
             files = {"videos": ("match.mp4", b"video-data", "video/mp4")}
             first = client.post("/api/jobs", files=files, headers=headers)
@@ -72,6 +83,7 @@ def test_result_video_supports_byte_range_requests(tmp_path: Path):
 
     try:
         with TestClient(app) as client:
+            job.user_id = _login(client)["id"]
             response = client.get(
                 f"/api/jobs/{job_id}/video",
                 headers={"Range": "bytes=0-9"},
@@ -101,6 +113,7 @@ def test_original_source_video_is_seekable_and_scoped_to_job_uploads(tmp_path: P
 
     try:
         with TestClient(app) as client:
+            job.user_id = _login(client)["id"]
             response = client.get(
                 f"/api/jobs/{job.id}/sources/0/video",
                 headers={"Range": "bytes=4-9"},
@@ -136,6 +149,7 @@ def test_original_source_endpoint_rejects_paths_outside_upload_root(tmp_path: Pa
 
     try:
         with TestClient(app) as client:
+            _login(client)
             response = client.get(f"/api/jobs/{job.id}/sources/0/video")
         assert response.status_code == 404
     finally:

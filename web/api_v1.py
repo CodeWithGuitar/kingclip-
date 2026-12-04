@@ -194,29 +194,24 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
     # ---------- 任务历史（这是解决"记录消失"的核心） ----------
     @router.get("/jobs")
     def list_jobs(request: Request, limit: int = 50) -> dict:
-        """列出当前用户的历史任务。未登录返回匿名任务。
+        """列出当前用户的历史任务。
 
-        返回结构与单个任务快照一致，前端可以直接复用渲染逻辑。
+        登录后才能使用，所以未登录直接 401，不再返回匿名任务。
         """
-        user = current_user(request)
-        user_id = user.id if user is not None else ""
+        user = require_user(request)
+        user_id = user.id
         jobs = manager.list_jobs(user_id, limit=limit)
         return {
             "jobs": [job.snapshot() for job in jobs],
-            "signed_in": user is not None,
+            "signed_in": True,
             "count": len(jobs),
         }
 
     @router.get("/jobs/{job_id}")
     def get_job(job_id: str, request: Request) -> dict:
-        user = current_user(request)
+        user = require_user(request)
         job = manager.get(job_id)
-        if job is None:
-            raise HTTPException(404, "任务不存在")
-        # 任务归属校验：匿名任务只对匿名请求可见；有主任务只对本人可见。
-        owner = job.user_id or ""
-        viewer = user.id if user is not None else ""
-        if owner != viewer:
+        if job is None or (job.user_id or "") != user.id:
             raise HTTPException(404, "任务不存在")
         return job.snapshot()
 
@@ -252,7 +247,10 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
             raise HTTPException(404, "任务不存在")
         if job.status != "done":
             raise HTTPException(409, "任务尚未完成，无法渲染")
-        if (job.user_id or "") != (user.id if user is not None else ""):
+        # 产品规则：登录后才能使用，且只能渲染自己的任务。
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        if (job.user_id or "") != user.id:
             raise HTTPException(404, "任务不存在")
 
         # 原片索引：source_id -> 磁盘路径。只接受任务自己记录过的素材。
