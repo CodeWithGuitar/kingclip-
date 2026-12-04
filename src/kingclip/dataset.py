@@ -123,7 +123,7 @@ class DatasetReport:
             f"| 样本数 | {len(self.samples)}（目标 ≥{self.min_videos}） |",
             f"| 已分类样本（正样本 + 纯负样本） | {len(self.annotated_videos)} |",
             f"| 纯负样本 | {len(self.negative_videos)} |",
-            f"| 标注事件数 | {len(self.rows)}（目标 ≥{self.min_events}） |
+            f"| 标注事件数 | {len(self.rows)}（目标 ≥{self.min_events}） |",
             f"| 总时长 | {sum(s.duration for s in self.samples):.1f}s |",
             f"| 阻塞错误 | {len(self.errors)} |",
             f"| 警告 | {len(self.warnings)} |",
@@ -214,7 +214,7 @@ def audit(
             Issue("warning", name, "样本没有事件标注，也未列为人工确认的纯负样本；不会进入评估统计")
         )
 
-    # 3) 时间越界 / 时序错误
+    # 4) 时间越界 / 时序错误
     for row in rows:
         sample = by_name.get(row.video)
         if row.start < 0 or row.end <= row.start:
@@ -235,7 +235,7 @@ def audit(
                 Issue("error", row.video, f"标注起点超过视频时长: {row.start:.2f}s")
             )
 
-    # 4) 同类型窗口重叠（多半是重复录入）
+    # 5) 同类型窗口重叠（多半是重复录入）
     ordered = sorted(rows, key=lambda r: (r.video, r.event_type, r.start))
     for left, right in zip(ordered, ordered[1:], strict=False):
         if _overlaps(left, right):
@@ -248,7 +248,7 @@ def audit(
                 )
             )
 
-    # 5) 覆盖度
+    # 6) 覆盖度
     if len({s.key for s in samples}) < 2 and len(samples) >= 2:
         report.issues.append(
             Issue("warning", "-", "所有样本的分辨率×帧率完全相同，指标无法反映跨机型表现")
@@ -258,7 +258,7 @@ def audit(
             Issue("warning", "-", "所有样本宽度相同，缺少不同分辨率样本")
         )
 
-    # 6) 规模门槛
+    # 7) 规模门槛
     if len(samples) < min_videos:
         report.issues.append(
             Issue("warning", "-", f"样本数 {len(samples)} < 目标 {min_videos}，统计意义不足")
@@ -280,7 +280,7 @@ def load_all_annotations(directory: str | Path) -> tuple[list[GroundTruthEvent],
         return rows, [Issue("error", "-", f"标注目录不存在: {root}")]
     for path in sorted(root.glob("*.csv")):
         try:
-            rows.extend(load_annotations(path))
+            rows.extend(load_annotations(path, allow_empty=True))
         except Exception as exc:  # 单个文件坏掉不该阻断整次审计
             issues.append(Issue("error", path.name, f"标注文件无法读取: {exc}"))
     return rows, issues
