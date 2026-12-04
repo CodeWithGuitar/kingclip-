@@ -1018,3 +1018,28 @@ body.prototype-mode footer { padding-bottom: 32px; }
   .hero-sub { font-size: 13px; }
   .hero-actions button { flex: 1 1 100%; }
 }
+
+/* ---------- 参考风格面板 ---------- */
+.refstyle-upload { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.refstyle-upload .picked { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.refstyle-result { display: grid; gap: 12px; margin-top: 4px; }
+.refstyle-stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 8px; margin: 0;
+}
+.refstyle-stats > div {
+  padding: 9px 10px; border-radius: 9px; background: #14181f; border: 1px solid var(--line);
+}
+.refstyle-stats dt { color: var(--muted); font-size: 10px; margin-bottom: 3px; }
+.refstyle-stats dd { margin: 0; color: #e6e9ef; font-size: 13px; font-weight: 600; }
+.refstyle-suggest { display: grid; gap: 7px; }
+.refstyle-suggest > div {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding: 9px 11px; border-radius: 9px; background: #14181f; border: 1px solid var(--line);
+}
+.refstyle-suggest span { color: var(--muted); font-size: 11px; flex: none; }
+.refstyle-suggest strong {
+  color: var(--gold); font-size: 12px; text-align: right; overflow-wrap: anywhere;
+}
+.fine-toolbar { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.fine-toolbar button { font-size: 9px; }

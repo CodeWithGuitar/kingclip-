@@ -10,9 +10,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import APIRouter, File, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from web.auth import SESSION_COOKIE, AuthError, AuthService
@@ -317,6 +318,47 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
             "clip_count": result.clip_count,
             "used_transition": result.used_transition,
         }
+
+    # ---------- 参考视频风格分析 ----------
+    @router.post("/reference/analyze")
+    async def analyze_reference_video(
+        request: Request,
+        video: UploadFile = File(...),
+    ) -> dict:
+        """分析参考视频用了什么剪辑手法，并给出可套用的预设。
+
+        不要求登录：分析只在服务端临时处理文件，不读取任何用户数据。
+        但要限制文件类型与大小，避免被当成任意文件上传口。
+        """
+        import shutil
+        import tempfile
+        import uuid
+
+        from kingclip.refstyle import RefStyleError, analyze_reference
+
+        suffix = Path(video.filename or "").suffix.lower()
+        if suffix not in {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v"}:
+            raise HTTPException(400, f"不支持的文件类型: {suffix or '未知'}")
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="kingclip-ref-"))
+        target = tmp_dir / f"{uuid.uuid4().hex[:8]}{suffix}"
+        size = 0
+        try:
+            with target.open("wb") as fh:
+                while chunk := await video.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > 512 * 1024 * 1024:
+                        raise HTTPException(413, "参考视频超过 512MB")
+                    fh.write(chunk)
+            if size == 0:
+                raise HTTPException(400, "上传的文件是空的")
+            try:
+                style = analyze_reference(target)
+            except RefStyleError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            return style.to_dict()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # ---------- 精简健康检查 ----------
     @router.get("/status")

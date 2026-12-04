@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=landing-13" />
+<link rel="stylesheet" href="/style.css?v=refstyle-14" />
 </head>
 <body>
 <header class="topbar">
@@ -336,6 +336,24 @@
             <button type="button" data-fine-speed="0.5">0.5×</button><button type="button" data-fine-speed="1" class="selected">1×</button><button type="button" data-fine-speed="1.5">1.5×</button><button type="button" data-fine-speed="2">2×</button>
           </div>
         </div>
+        <div class="fine-tool-pane hidden" data-pane="refstyle">
+          <p class="look-note">
+            放一段你喜欢的参考视频，系统分析它的节奏、转场和调色，
+            然后一键套到当前草稿。粒子、光效、贴纸这类素材特效识别不了。
+          </p>
+          <div class="refstyle-upload">
+            <input id="refstyle-input" type="file" accept="video/*,.mp4,.mov,.mkv,.avi,.flv,.m4v" hidden />
+            <button class="fine-tool-action" id="refstyle-pick" type="button">选择参考视频</button>
+            <span class="picked" id="refstyle-name">未选择</span>
+          </div>
+          <button class="fine-tool-action" id="refstyle-run" type="button" disabled>开始分析</button>
+          <p class="look-note" id="refstyle-status">分析约需 5~20 秒，取决于参考视频时长。</p>
+          <div class="refstyle-result hidden" id="refstyle-result">
+            <dl class="refstyle-stats" id="refstyle-stats"></dl>
+            <div class="refstyle-suggest" id="refstyle-suggest"></div>
+            <button class="primary" id="refstyle-apply" type="button">套用到当前草稿</button>
+          </div>
+        </div>
         <div class="fine-tool-pane hidden" data-pane="filter">
           <div class="look-toolbar">
             <div class="look-tabs" role="tablist" aria-label="滤镜分组" id="look-tabs"></div>
@@ -370,6 +388,7 @@
       <button type="button" data-fine-tool="speed"><span>1×</span>速度</button>
       <button type="button" data-fine-tool="filter"><span>◐</span>滤镜</button>
       <button type="button" data-fine-tool="transition"><span>◫</span>转场</button>
+      <button type="button" data-fine-tool="refstyle"><span>★</span>参考风格</button>
     </nav>
     </div>
     <section class="roughcut-output-view hidden" id="roughcut-output-view" aria-label="本次粗剪成片">
@@ -455,6 +474,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=landing-13"></script>
+<script src="/app.js?v=refstyle-14"></script>
 </body>
 </html>

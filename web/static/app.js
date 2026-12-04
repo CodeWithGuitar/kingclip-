@@ -698,7 +698,7 @@ function showEditorWorkspace(workspace) {
 
 const editorToolTitles = {
   trim: "裁切", split: "分割", order: "片段顺序", speed: "速度",
-  filter: "滤镜", transition: "转场",
+  filter: "滤镜", transition: "转场", refstyle: "参考风格",
 };
 
 function activeEditorClip() {
@@ -1656,6 +1656,126 @@ $("landing-login").addEventListener("click", () => {
   loginDialog.showModal();
 });
 $("studio-home").addEventListener("click", () => showView("landing"));
+
+/* ---------- 参考风格：分析参考视频并一键套用 ---------- */
+state.refStyle = null;
+
+const refInput = $("refstyle-input");
+const refRun = $("refstyle-run");
+
+refInput.addEventListener("change", () => {
+  const file = refInput.files?.[0];
+  $("refstyle-name").textContent = file ? `${file.name} · ${fmtSize(file.size)}` : "未选择";
+  refRun.disabled = !file;
+  $("refstyle-result").classList.add("hidden");
+});
+
+$("refstyle-pick").addEventListener("click", () => refInput.click());
+
+refRun.addEventListener("click", async () => {
+  const file = refInput.files?.[0];
+  if (!file) return;
+  const status = $("refstyle-status");
+  refRun.disabled = true;
+  status.textContent = "正在分析：检测切点、识别转场、比对调色…";
+  try {
+    const form = new FormData();
+    form.append("video", file);
+    const resp = await fetch("/api/v1/reference/analyze", { method: "POST", body: form });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    state.refStyle = data;
+    renderRefStyle(data);
+    status.textContent = `分析完成：${data.source}`;
+  } catch (err) {
+    status.textContent = `分析失败：${err.message}`;
+  } finally {
+    refRun.disabled = false;
+  }
+});
+
+function renderRefStyle(data) {
+  const stats = $("refstyle-stats");
+  stats.textContent = "";
+  const rows = [
+    ["时长", `${Number(data.duration).toFixed(1)} 秒`],
+    ["切点数", `${data.shot_count} 刀`],
+    ["平均镜头", `${Number(data.avg_shot).toFixed(2)} 秒`],
+    ["音乐速度", data.bpm > 0 ? `${Number(data.bpm).toFixed(0)} BPM` : "无音轨"],
+    ["卡点率", `${Math.round(Number(data.beat_aligned_ratio) * 100)}%`],
+  ];
+  rows.forEach(([label, value]) => {
+    const wrap = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    wrap.append(dt, dd);
+    stats.appendChild(wrap);
+  });
+
+  const suggest = $("refstyle-suggest");
+  suggest.textContent = "";
+  const look = data.look;
+  const lookRow = document.createElement("div");
+  const lookLabel = document.createElement("span");
+  lookLabel.textContent = "识别到的调色";
+  const lookValue = document.createElement("strong");
+  lookValue.textContent = look
+    ? `${look.label}（置信 ${Math.round(look.confidence * 100)}%）`
+    : "未能判断";
+  lookRow.append(lookLabel, lookValue);
+
+  const transRow = document.createElement("div");
+  const transLabel = document.createElement("span");
+  transLabel.textContent = "主要转场";
+  const transValue = document.createElement("strong");
+  const kinds = {};
+  (data.transitions || []).forEach((item) => {
+    kinds[item.kind] = (kinds[item.kind] || 0) + 1;
+  });
+  const kindNames = {
+    cut: "硬切", fade: "淡入淡出", dissolve: "溶解",
+    fadeblack: "黑场", fadewhite: "白闪", wipe: "擦除", slide: "滑动", shape: "形状",
+  };
+  transValue.textContent = Object.keys(kinds).length
+    ? Object.entries(kinds)
+        .sort((a, b) => b[1] - a[1])
+        .map(([kind, count]) => `${kindNames[kind] || kind}×${count}`)
+        .join(" · ")
+    : "未检测到转场";
+  transRow.append(transLabel, transValue);
+
+  suggest.append(lookRow, transRow);
+
+  const notes = document.createElement("p");
+  notes.className = "look-note";
+  notes.textContent = (data.notes || []).join(" ");
+  suggest.appendChild(notes);
+
+  $("refstyle-result").classList.remove("hidden");
+}
+
+$("refstyle-apply").addEventListener("click", () => {
+  const data = state.refStyle;
+  if (!data) return;
+  const lookId = data.recommended_look || "original";
+  const transitionId = data.recommended_transition || "none";
+  const look = lookById(lookId);
+  const trans = transitionById(transitionId);
+  state.editorClips.forEach((clip, index) => {
+    clip.look = lookId;
+    // 最后一段没有"下一段"，所以不给它转场
+    clip.transition = index < state.editorClips.length - 1 ? transitionId : "none";
+  });
+  const clip = activeEditorClip();
+  if (clip) applyLookPreview(clip);
+  setEditorStatus(
+    `已套用参考风格：滤镜「${look?.label || "原片"}」` +
+      `、转场「${trans?.label || "无"}」，共 ${state.editorClips.length} 段。导出时生效。`
+  );
+  updateFineControls();
+});
 
 /* 初始化 */
 renderVideoList();
