@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=oneclick-17" />
+<link rel="stylesheet" href="/style.css?v=async-18" />
 </head>
 <body>
 <header class="topbar">
@@ -158,12 +158,17 @@
       <span class="picked" id="oneclick-reference-name">未选择</span>
     </div>
     <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
+    <div class="oneclick-progress hidden" id="oneclick-progress">
+      <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
+      <span class="oneclick-stage" id="oneclick-stage">准备中</span>
+    </div>
     <p class="muted small" id="oneclick-status">
       需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。
     </p>
     <div class="oneclick-result hidden" id="oneclick-result">
       <video id="oneclick-video" playsinline controls preload="metadata"></video>
       <dl class="refstyle-stats" id="oneclick-stats"></dl>
+      <p class="oneclick-verify" id="oneclick-verify"></p>
       <a id="oneclick-download" class="primary" download>下载成片</a>
     </div>
   </section>
@@ -505,6 +510,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=oneclick-17"></script>
+<script src="/app.js?v=async-18"></script>
 </body>
 </html>

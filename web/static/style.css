@@ -1123,3 +1123,12 @@ body.prototype-mode footer { padding-bottom: 32px; }
 .oneclick-result .primary { text-align: center; text-decoration: none; min-height: 46px; }
 .dz-warn { color: #c9a55a !important; }
 .dz-warn-active { color: #ff9a9a !important; font-weight: 600; }
+
+/* 一键精剪异步进度 */
+.oneclick-progress { display: grid; gap: 7px; margin-top: 10px; }
+.oneclick-stage { color: var(--muted); font-size: 11px; text-align: center; }
+.oneclick-verify {
+  margin: 0; padding: 9px 11px; border-radius: 9px; font-size: 12px; line-height: 1.5;
+  border: 1px solid #2f4a35; background: #14201a; color: #9fd6b0;
+}
+.oneclick-verify.verify-bad { border-color: #58363a; background: #241719; color: #ff9a9a; }

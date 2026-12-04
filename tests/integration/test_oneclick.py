@@ -126,22 +126,65 @@ def test_api_rejects_non_video_reference(tmp_path, source):
         app.state.manager.shutdown()
 
 
-def test_download_rejects_path_traversal(tmp_path):
+def test_status_requires_login(tmp_path):
+    """任务状态与成片都必须登录，且只能看自己的。"""
     app = create_app(tmp_path / "web")
     try:
         with TestClient(app) as client:
-            for bad in ["../../etc", "..", "a/b", "a\\b"]:
-                resp = client.get("/api/oneclick/download", params={"dir": bad})
+            for url in (
+                "/api/oneclick",
+                "/api/oneclick/deadbeefdead",
+                "/api/oneclick/deadbeefdead/video",
+                "/api/oneclick/deadbeefdead/download",
+            ):
+                resp = client.get(url)
+                assert resp.status_code == 401, url
+    finally:
+        app.state.manager.shutdown()
+
+
+def test_unknown_job_returns_404(tmp_path):
+    app = create_app(tmp_path / "web")
+    try:
+        with TestClient(app) as client:
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "oc404", "password": "password123"},
+            )
+            resp = client.get("/api/oneclick/deadbeefdead")
+            assert resp.status_code == 404
+            # 路径穿越式的 job_id 也必须被拒
+            for bad in ("../../etc/passwd", "..", "a/b"):
+                resp = client.get(f"/api/oneclick/{bad}")
                 assert resp.status_code in (400, 404), bad
     finally:
         app.state.manager.shutdown()
 
 
-def test_download_unknown_dir_returns_404(tmp_path):
+def test_job_id_is_scoped_to_owner(tmp_path):
+    """别人的任务 ID 不能查到。"""
     app = create_app(tmp_path / "web")
     try:
         with TestClient(app) as client:
-            resp = client.get("/api/oneclick/download", params={"dir": "oneclick_deadbeef"})
-            assert resp.status_code == 404
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "owner1", "password": "password123"},
+            )
+            user_id = client.get("/api/v1/me").json()["user"]["id"]
+            job = app.state.oneclick.submit(
+                user_id=user_id,
+                video_paths=[tmp_path / "dummy.mp4"],
+                reference_path=tmp_path / "ref.mp4",
+                anchor="kills",
+                kill_pre=3.0,
+                kill_post=3.0,
+            )
+            assert client.get(f"/api/oneclick/{job.id}").status_code == 200
+            client.post("/api/v1/auth/logout")
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "other1", "password": "password123"},
+            )
+            assert client.get(f"/api/oneclick/{job.id}").status_code == 404
     finally:
         app.state.manager.shutdown()

@@ -25,7 +25,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -162,11 +164,19 @@ def one_click_refine(
     kill_post: float = 3.0,
     config_path: str | None = None,
     use_reference_audio: bool = True,
+    stage_callback: Callable[[str, str], None] | None = None,
 ) -> OneClickResult:
     """一键精剪：参考视频决定风格，原始素材决定内容。
 
     out_dir 是工作目录，产物与中间文件都放这里。
+    stage_callback 用来把真实阶段回报给调用方（后台任务用来更新进度）。
     """
+    def report(stage: str, message: str = "") -> None:
+        if stage_callback is not None:
+            # 回调失败不能影响主流程
+            with contextlib.suppress(Exception):
+                stage_callback(stage, message)
+
     source_paths = [Path(p) for p in sources]
     reference_path = Path(reference)
     if not source_paths:
@@ -189,6 +199,7 @@ def one_click_refine(
     notes.extend(style.notes)
 
     # 2) 按用户选择的锚点找高光窗口（两种方式走不同识别路径）
+    report("recognize", f"正在用「{'个人击杀计数' if anchor == 'kills' else '击杀播报文字'}」识别素材")
     cfg = load_pipeline_config(config_path)
     spans = []
     anchor_details: list[str] = []
@@ -215,6 +226,7 @@ def one_click_refine(
     notes.append("识别方式：" + "；".join(anchor_details))
 
     # 3) 按参考节奏切片
+    report("select", "正在按参考节奏选择片段")
     from kingclip.style import analyze_style
 
     profile = analyze_style(reference_path, detect_slow=False)
@@ -248,6 +260,7 @@ def one_click_refine(
         )
 
     # 5) 渲染
+    report("render", "正在渲染成片")
     clip_cfg = ClipConfig(
         preset=cfg.clip.preset,
         crf=cfg.clip.crf,
@@ -268,6 +281,7 @@ def one_click_refine(
         raise OneClickError(f"渲染失败: {exc}") from exc
 
     # 6) 混入参考音轨（可选）
+    report("mix", "正在混入参考音乐")
     if use_reference_audio:
         audio = extract_reference_audio(reference_path, work / "reference_audio.m4a")
         if audio is None:
