@@ -15,8 +15,10 @@ import subprocess
 import pytest
 
 from kingclip.looks import (
+    LOOK_GROUPS,
     LOOKS,
     LOOKS_BY_ID,
+    TRANSITION_GROUPS,
     TRANSITIONS,
     TRANSITIONS_BY_ID,
     available_xfade_transitions,
@@ -40,11 +42,11 @@ def test_transition_ids_unique():
 
 def test_look_count_meets_product_requirement():
     """产品要求：滤镜数量要接近主流剪辑 App，至少 20 种。"""
-    assert len(LOOKS) >= 20
+    assert len(LOOKS) >= 50
 
 
 def test_transition_count_meets_product_requirement():
-    assert len(TRANSITIONS) >= 20
+    assert len(TRANSITIONS) >= 55
 
 
 def test_every_look_has_label_and_group():
@@ -88,11 +90,13 @@ def test_xfade_list_is_subset_of_supported():
 
 def test_preset_payload_shape():
     payload = preset_payload()
-    assert set(payload) == {"looks", "transitions"}
+    assert set(payload) == {"looks", "transitions", "groups"}
     assert len(payload["looks"]) == len(LOOKS)
     assert len(payload["transitions"]) == len(TRANSITIONS)
     first = payload["looks"][0]
     assert set(first) == {"id", "label", "group", "css", "overlay", "description"}
+    assert payload["groups"]["looks"] == list(LOOK_GROUPS)
+    assert payload["groups"]["transitions"] == list(TRANSITION_GROUPS)
 
 
 def test_preset_payload_has_no_filter_strings():

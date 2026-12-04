@@ -369,6 +369,17 @@ function finish(job) {
   $("download-link").href = `/api/jobs/${job.id}/download`;
   $("result-meta").textContent = `${job.clip_count} 个片段 · ${job.duration_sec.toFixed(1)} 秒 · ${job.anchor_label || ""}`;
   $("step-result").scrollIntoView({ behavior: "smooth", block: "start" });
+  /* #editor 深链接：分享或自动化检查时可直接进精剪页。
+     支持 #editor:filter / #editor:transition / #editor:split 直接切到对应工具。 */
+  if (location.hash.startsWith("#editor") && hasEditableClips(job)) {
+    enterFineEditor();
+    const wanted = ["trim", "split", "order", "speed", "filter", "transition"];
+    const editorHash = location.hash.slice("#editor".length).replace(":", "");
+    if (wanted.includes(editorHash)) {
+      const button = document.querySelector(`[data-fine-tool="${editorHash}"]`);
+      if (button) button.click();
+    }
+  }
 }
 
 const resultVideo = $("result-video");
@@ -454,17 +465,20 @@ async function refreshMe() {
     if (resp.status === 401) {
       state.user = null;
       renderAuthState();
+      renderLandingAuth();
       return null;
     }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     state.user = data.user;
     renderAuthState();
+    renderLandingAuth();
     return data.user;
   } catch (err) {
     // 认证服务不可用时按未登录处理，不阻塞剪辑主流程
     state.user = null;
     renderAuthState();
+    renderLandingAuth();
     return null;
   }
 }
@@ -502,6 +516,7 @@ async function submitAuth(event) {
     $("login-status").textContent = `已登录：${data.user.display_name || data.user.username}`;
     $("auth-password").value = "";
     loginDialog.close();
+    renderLandingAuth();
     showDemoToast(`欢迎，${data.user.display_name || data.user.username}`);
     loadHistory();
   } catch (err) {
@@ -544,6 +559,7 @@ $("account-logout").addEventListener("click", async () => {
   state.user = null;
   renderAuthState();
   accountDialog.close();
+  renderLandingAuth();
   showDemoToast("已退出登录");
   loadHistory();
 });
@@ -915,6 +931,7 @@ function updateFineControls() {
     ["trim-in", "trim-out", "editor-playhead", "split-current"].forEach((id) => {
       $(id).disabled = true;
     });
+    updateSplitSummary(null);
     updateTrimVisual();
     return;
   }
@@ -940,7 +957,46 @@ function updateFineControls() {
     button.classList.toggle("selected", Number(button.dataset.fineSpeed) === clip.speed);
   });
   syncLookSelection(clip);
+  updateSplitSummary(clip);
   updateTrimVisual();
+}
+
+/** 把"切哪一段、切在哪一秒、切完会变成几段"直接写出来。
+ *  分割按钮以前只靠禁用来表达状态，用户看不出目标片段和落点，所以补这块。
+ */
+function updateSplitSummary(clip) {
+  const target = $("split-target");
+  const position = $("split-position");
+  const button = $("split-current");
+  if (!target || !position || !button) return;
+  if (!clip) {
+    target.textContent = "未选择";
+    position.textContent = "—";
+    button.textContent = "在播放头分割";
+    return;
+  }
+  const index = state.editorClips.indexOf(clip);
+  const local = Number($("editor-playhead").value || 0);
+  const length = clipLength(clip);
+  const atStart = local <= 0.1;
+  const atEnd = local >= length - 0.1;
+  target.textContent = `第 ${index + 1} 段 · ${clip.label}`;
+  if (atStart) {
+    position.textContent = "在片段开头，请向右拖动播放头";
+    button.textContent = "在播放头分割";
+    button.disabled = true;
+    return;
+  }
+  if (atEnd) {
+    position.textContent = "在片段末尾，请向左拖动播放头";
+    button.textContent = "在播放头分割";
+    button.disabled = true;
+    return;
+  }
+  position.textContent = `片段内 ${local.toFixed(1)} 秒（原片 ${fmtTime(clip.inPoint + local)}）`;
+  button.textContent =
+    `在 ${local.toFixed(1)} 秒处分割，变为 2 段（共 ${state.editorClips.length + 1} 段）`;
+  button.disabled = false;
 }
 
 function setEditorStatus(message) {
@@ -1027,8 +1083,7 @@ $("editor-playhead").addEventListener("input", (event) => {
   const localTime = Number(event.target.value);
   editorVideo.currentTime = clip.inPoint + localTime;
   showEditorTime(editorVideo.currentTime);
-  $("split-current").disabled =
-    localTime <= 0.1 || localTime >= clipLength(clip) - 0.1;
+  updateSplitSummary(clip);
   updateTrimVisual();
 });
 $("trim-in").addEventListener("input", (event) => setTrimBoundary("in", event.target.value));
@@ -1096,24 +1151,35 @@ trimTrack.addEventListener("click", (event) => {
 $("split-current").addEventListener("click", () => {
   const clip = activeEditorClip();
   if (!clip) return;
-  const splitAt = clip.inPoint + Number($("editor-playhead").value);
+  const local = Number($("editor-playhead").value || 0);
+  const splitAt = clip.inPoint + local;
   if (splitAt <= clip.inPoint + 0.1 || splitAt >= clip.outPoint - 0.1) {
-    showDemoToast("请把播放头移到当前片段内部后再分割。");
+    showDemoToast("播放头要落在片段内部才能分割，太靠近两端会切出空片段。");
     return;
   }
   const index = state.editorClips.indexOf(clip);
+  const rightLength = clip.outPoint - splitAt;
+  // 右段继承左段的滤镜/转场/速度，转场属于"与下一段的衔接"，所以留给左段
   const right = {
     ...clip,
     id: `${clip.id}-split-${Date.now()}`,
-    label: `${clip.label} · 后段`,
+    label: `${clip.label}（后段）`,
     inPoint: splitAt,
+    transition: "none",
   };
   clip.outPoint = splitAt;
+  clip.label = `${clip.label}（前段）`;
   state.editorClips.splice(index + 1, 0, right);
   state.selectedEditorClipId = right.id;
+  // 播放头归零到右段起点，方便接着处理后半段
   $("editor-playhead").value = "0";
-  setEditorStatus("已在播放头处分割本次粗剪片段；改动仅暂存于页面。");
+  setEditorStatus(
+    `已把第 ${index + 1} 段在 ${local.toFixed(1)} 秒处分成两段：` +
+      `前段 ${(clip.outPoint - clip.inPoint).toFixed(1)} 秒 / 后段 ${rightLength.toFixed(1)} 秒，` +
+      `现在共 ${state.editorClips.length} 段。`
+  );
   renderFineEditor();
+  updateFineControls();
   loadSelectedSourcePreview();
 });
 function moveEditorClip(offset) {
@@ -1164,8 +1230,64 @@ document.querySelectorAll("[data-fine-speed]").forEach((button) => {
 state.presets = { looks: [], transitions: [] };
 state.lookGroup = "全部";
 
-const LOOK_GROUP_ORDER = ["全部", "基础", "调色", "氛围", "质感"];
-const TRANSITION_GROUP_ORDER = ["基础", "擦除", "滑动", "形状", "特效"];
+// 分组顺序由后端 /api/v1/presets 下发，避免前后端各写一份对不上
+let LOOK_GROUP_ORDER = ["全部", "基础", "电影", "清新", "复古", "黑白", "氛围", "质感", "色彩"];
+let TRANSITION_GROUP_ORDER = ["基础", "擦除", "滑动", "形状", "切片", "特效"];
+
+/** 缩略图底图：手绘一个"峡谷场景"，让滤镜的色调差异肉眼可辨。
+ *  用内联 SVG 而不是外部图片，避免版权问题，也不需要额外请求。
+ */
+const THUMB_SVG = (() => {
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">',
+    '<defs>',
+    '<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">',
+    '<stop offset="0%" stop-color="#1b2a4a"/>',
+    '<stop offset="45%" stop-color="#4a5f8a"/>',
+    '<stop offset="72%" stop-color="#c98a5a"/>',
+    '<stop offset="100%" stop-color="#f0c07a"/>',
+    '</linearGradient>',
+    '<linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">',
+    '<stop offset="0%" stop-color="#2b3a2e"/>',
+    '<stop offset="100%" stop-color="#141b18"/>',
+    '</linearGradient>',
+    '</defs>',
+    '<rect width="160" height="100" fill="url(#sky)"/>',
+    '<circle cx="118" cy="62" r="15" fill="#ffd88a" opacity="0.92"/>',
+    '<circle cx="118" cy="62" r="24" fill="#ffd88a" opacity="0.18"/>',
+    '<path d="M0 66 L26 44 L48 60 L70 40 L96 62 L120 50 L160 68 L160 100 L0 100 Z" fill="#28324a"/>',
+    '<path d="M0 76 Q40 62 80 74 T160 72 L160 100 L0 100 Z" fill="url(#ground)"/>',
+    '<rect x="70" y="66" width="12" height="20" rx="4" fill="#0e1411" opacity="0.85"/>',
+    '<circle cx="76" cy="62" r="5" fill="#0e1411" opacity="0.85"/>',
+    '<circle cx="40" cy="30" r="1.6" fill="#fff5d6" opacity="0.9"/>',
+    '<circle cx="60" cy="20" r="1.2" fill="#fff5d6" opacity="0.7"/>',
+    '<circle cx="96" cy="26" r="1.4" fill="#fff5d6" opacity="0.8"/>',
+    '</svg>',
+  ].join("");
+  return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+})();
+
+/** 转场用的 B 画面底图：同一个场景换一套冷色调，便于看出"两段画面在切换"。 */
+const THUMB_SVG_B = (() => {
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">',
+    '<defs>',
+    '<linearGradient id="sky2" x1="0" y1="0" x2="0" y2="1">',
+    '<stop offset="0%" stop-color="#12263a"/>',
+    '<stop offset="50%" stop-color="#2f6f8f"/>',
+    '<stop offset="100%" stop-color="#79c2c9"/>',
+    '</linearGradient>',
+    '</defs>',
+    '<rect width="160" height="100" fill="url(#sky2)"/>',
+    '<circle cx="44" cy="34" r="13" fill="#d8f2ff" opacity="0.85"/>',
+    '<path d="M0 70 L30 52 L54 66 L82 48 L110 68 L136 56 L160 72 L160 100 L0 100 Z" fill="#16303a"/>',
+    '<path d="M0 82 Q46 70 92 80 T160 78 L160 100 L0 100 Z" fill="#0d1c22"/>',
+    '<rect x="96" y="70" width="11" height="18" rx="4" fill="#081114" opacity="0.85"/>',
+    '<circle cx="101.5" cy="66" r="4.5" fill="#081114" opacity="0.85"/>',
+    '</svg>',
+  ].join("");
+  return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+})();
 
 function lookById(id) {
   return state.presets.looks.find((item) => item.id === id) || null;
@@ -1193,6 +1315,12 @@ async function loadPresets() {
     const resp = await fetch("/api/v1/presets");
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     state.presets = await resp.json();
+    if (state.presets.groups?.looks?.length) {
+      LOOK_GROUP_ORDER = ["全部", ...state.presets.groups.looks];
+    }
+    if (state.presets.groups?.transitions?.length) {
+      TRANSITION_GROUP_ORDER = [...state.presets.groups.transitions];
+    }
   } catch (err) {
     // 目录加载失败时至少保证"原片"可用，不让精剪页整体崩掉
     state.presets = {
@@ -1245,7 +1373,8 @@ function renderLookGrid() {
 
     const thumb = document.createElement("span");
     thumb.className = "look-thumb";
-    // 用渐变模拟画面，叠上预设 CSS，让缩略图能体现色调差异
+    // 真实场景底图 + 该预设的 CSS 近似，让每个滤镜的差异直接可见
+    thumb.style.backgroundImage = THUMB_SVG;
     thumb.style.filter = look.css && look.css !== "none" ? look.css : "none";
     if (look.overlay === "grain") thumb.classList.add("thumb-grain");
     if (look.overlay === "vignette") thumb.classList.add("thumb-vignette");
@@ -1296,7 +1425,10 @@ function renderTransitionGrid() {
         card.title = trans.description || trans.label;
 
         const thumb = document.createElement("span");
-        thumb.className = "trans-thumb";
+        // 前后两幅画面叠在一起，用分组形状表达"怎么切过去"
+        thumb.className = `trans-thumb trans-${trans.group}`;
+        thumb.style.backgroundImage = THUMB_SVG_B;
+        thumb.dataset.xfade = trans.xfade;
         if (trans.id !== "none" && trans.duration > 0) {
           thumb.style.animationDuration = `${Math.max(0.6, trans.duration * 2)}s`;
         }
@@ -1443,12 +1575,95 @@ $("editor-export").addEventListener("click", async () => {
   }
 });
 
+/* ---------- 视图切换：首页 / 工作台 ---------- */
+function showView(view) {
+  const isStudio = view === "studio";
+  $("landing-view").classList.toggle("hidden", isStudio);
+  $("auto-view").classList.toggle("hidden", !isStudio);
+  $("editor-view").classList.add("hidden");
+  if (isStudio) document.body.classList.add("studio-mode");
+  else document.body.classList.remove("studio-mode");
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (!isStudio) renderLandingAuth();
+}
+
+/** 首页的账号卡片：未登录给两个按钮，已登录显示是谁。 */
+function renderLandingAuth() {
+  const body = $("landing-auth-body");
+  if (!body) return;
+  body.textContent = "";
+  if (state.user) {
+    const wrap = document.createElement("div");
+    wrap.className = "landing-account";
+    const name = document.createElement("strong");
+    name.textContent = state.user.display_name || state.user.username;
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    meta.textContent = state.user.member_until
+      ? `会员有效期至 ${new Date(state.user.member_until * 1000).toLocaleDateString()}`
+      : "免费版 · 会员未开通";
+    wrap.append(name, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "landing-account-actions";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "ghost";
+    open.textContent = "账号详情";
+    open.addEventListener("click", () => $("login-open").click());
+    const start = document.createElement("button");
+    start.type = "button";
+    start.className = "primary";
+    start.textContent = "开始剪辑";
+    start.addEventListener("click", () => showView("studio"));
+    actions.append(open, start);
+    body.append(wrap, actions);
+    return;
+  }
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = "不登录也能用，任务记录会留在本机。登录后任务会归到你名下。";
+  const actions = document.createElement("div");
+  actions.className = "landing-account-actions";
+  const login = document.createElement("button");
+  login.type = "button";
+  login.className = "primary";
+  login.textContent = "登录";
+  login.addEventListener("click", () => {
+    setAuthMode("login");
+    loginDialog.showModal();
+  });
+  const register = document.createElement("button");
+  register.type = "button";
+  register.className = "ghost";
+  register.textContent = "注册新账号";
+  register.addEventListener("click", () => {
+    setAuthMode("register");
+    loginDialog.showModal();
+  });
+  actions.append(login, register);
+  body.append(p, actions);
+}
+
+$("landing-start").addEventListener("click", () => showView("studio"));
+$("landing-start-2").addEventListener("click", () => showView("studio"));
+$("landing-login").addEventListener("click", () => {
+  if (state.user) {
+    $("login-open").click();
+    return;
+  }
+  setAuthMode("login");
+  loginDialog.showModal();
+});
+$("studio-home").addEventListener("click", () => showView("landing"));
+
 /* 初始化 */
 renderVideoList();
 refreshMe();
 loadProviders();
 loadHistory();
 loadPresets();
+showView("landing");
 
 /* 支持 #login / #register 直接打开对应表单（便于分享和自动化检查） */
 if (location.hash === "#register") {

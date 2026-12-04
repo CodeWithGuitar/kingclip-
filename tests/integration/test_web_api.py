@@ -72,7 +72,8 @@ def test_index_page_served(client):
     assert 'id="trim-in-handle"' in resp.text
     assert 'id="trim-out-handle"' in resp.text
     assert "原片范围 · 拖动把手裁切" in resp.text
-    assert "竖线会同步移动" in resp.text
+    assert "分割后原片段一分为二" in resp.text
+    assert 'id="split-summary"' in resp.text
     assert 'id="bgm-video-card"' in resp.text
     assert 'id="bgm-video-preview"' in resp.text
     assert 'id="editor-source-select"' in resp.text
@@ -116,7 +117,8 @@ def test_result_launched_editor_script_is_served(client):
     assert "setPlayheadAtTrimPosition" in response.text
     assert "activeTrimHandle" in response.text
     assert 'trimControl.classList.add("hidden")' in response.text
-    assert "localTime <= 0.1" in response.text
+    assert "updateSplitSummary" in response.text
+    assert "在 ${local.toFixed(1)} 秒处分割" in response.text
     assert "Number($(\"editor-playhead\").value || 0)" in response.text
     assert "state.editorClips" in response.text
     assert "showDemoToast" in response.text

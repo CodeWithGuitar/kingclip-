@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=auth-10" />
+<link rel="stylesheet" href="/style.css?v=landing-13" />
 </head>
 <body>
 <header class="topbar">
@@ -22,7 +22,73 @@
 </header>
 
 <main>
-  <div id="auto-view" class="workspace-view">
+  <!-- 首页：先讲清楚这是什么、怎么用，再引导登录 -->
+  <section class="workspace-view" id="landing-view">
+    <section class="hero">
+      <span class="hero-kicker">王者荣耀 · 录屏自动精剪</span>
+      <h2 class="hero-title">40 分钟的录屏，<br />变成一条能直接发的高光</h2>
+      <p class="hero-sub">
+        自动找出击杀瞬间，按参考视频的节奏卡点，配好音乐直接出片。
+        识别和剪辑都在你本机完成，录屏不上传服务器。
+      </p>
+      <div class="hero-actions">
+        <button class="primary hero-cta" id="landing-start" type="button">开始剪辑</button>
+        <button class="ghost" id="landing-login" type="button">登录 / 注册</button>
+      </div>
+      <ul class="hero-points">
+        <li><b>自动找高光</b><span>读击杀计数或播报文字，不用手动拖进度条</span></li>
+        <li><b>50 种滤镜 · 58 种转场</b><span>调色与转场真实写入成片，不只是预览</span></li>
+        <li><b>纯本地运行</b><span>不需要显卡，10 分钟素材约 2 分钟出片</span></li>
+      </ul>
+    </section>
+
+    <section class="card landing-block">
+      <div class="card-head">
+        <h2>三步出片</h2>
+        <span class="hint">全程只需要做三个决定</span>
+      </div>
+      <ol class="steps-list">
+        <li>
+          <span class="step-num">1</span>
+          <div>
+            <strong>放录屏，选怎么找击杀</strong>
+            <p>选 1~8 段横屏录屏；识别方式选「个人击杀计数」或「击杀播报文字」。</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <div>
+            <strong>挑背景音乐</strong>
+            <p>不加音乐、上传音乐文件，或传一段参考视频自动提取音轨并按其节奏切片。</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <div>
+            <strong>等出片，预览下载</strong>
+            <p>排队后自动识别、裁剪、拼接、混音；出片后可进精剪继续调滤镜、转场与裁切。</p>
+          </div>
+        </li>
+      </ol>
+      <button class="primary landing-block-cta" id="landing-start-2" type="button">去剪辑</button>
+    </section>
+
+    <section class="card landing-block" id="landing-auth">
+      <div class="card-head">
+        <h2>账号</h2>
+        <span class="hint">登录后任务会归到你名下，换设备也能找回</span>
+      </div>
+      <div id="landing-auth-body">
+        <p class="muted">正在读取登录状态…</p>
+      </div>
+    </section>
+  </section>
+
+  <div id="auto-view" class="workspace-view hidden">
+  <div class="studio-head">
+    <button class="ghost studio-back" id="studio-home" type="button">‹ 返回首页</button>
+    <span class="studio-title">自动剪辑</span>
+  </div>
   <!-- 第一步：上传视频 -->
   <section class="card" id="step-upload">
     <div class="card-head">
@@ -251,7 +317,11 @@
           <label>出点 <output id="trim-out-label">1.0 秒</output><input id="trim-out" type="range" min="0" max="1" step="0.1" value="1" /></label>
         </div>
         <div class="fine-tool-pane hidden" data-pane="split">
-          <p>拖动预览下方播放头定位切点，时间轴上的竖线会同步移动。</p>
+          <div class="split-summary" id="split-summary">
+            <div><span>当前片段</span><strong id="split-target">未选择</strong></div>
+            <div><span>分割位置</span><strong id="split-position">—</strong></div>
+          </div>
+          <p>先把播放头拖到要切的位置，再点下面的按钮。分割后原片段一分为二，两段都会保留在时间轴上。</p>
           <button class="fine-tool-action" id="split-current" type="button">在播放头分割</button>
         </div>
         <div class="fine-tool-pane hidden" data-pane="order">
@@ -385,6 +455,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=auth-10"></script>
+<script src="/app.js?v=landing-13"></script>
 </body>
 </html>
