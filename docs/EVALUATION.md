@@ -32,6 +32,19 @@ hy_lvbu_double.mp4,12.0,13.6,double_kill
 
 模板见 `docs/templates/annotations.example.csv`。
 
+### 2.1 纯负样本（整段没有任何目标事件）
+
+使用独立清单 `--negatives`，每行一个视频文件名：
+
+```text
+# data/annotations/negative_videos.txt
+no_kill_match_01.mp4
+no_kill_match_02.mp4
+```
+
+**只有人工完整检查后确认没有任何目标事件的视频，才能放进这个清单。** 有事件的视频必须在事件 CSV 中标全所有目标事件；未标注不等于负样本。负样本中的任何预测都会计为 FP。事件 CSV 只有表头时也允许评估纯负样本集。
+
+
 ## 3. 两种口径：折叠 / 不折叠
 
 游戏画面里，一次三杀会**依次**播「二连击破 → 三连决胜」。
@@ -73,9 +86,10 @@ hy_lvbu_double.mp4,12.0,13.6,double_kill
 # 先跑识别，结果落在 out/<视频名>/events.json
 python -m kingclip analyze data/samples/xxx.mp4
 
-# 再评估
+# 再评估（把纯负样本也计入误报统计）
 python -m kingclip evaluate \
   --annotations data/annotations/real_clips.csv \
+  --negatives data/annotations/negative_videos.txt \
   --pred out \
   --tolerance 3.0
 
@@ -100,13 +114,13 @@ python -m kingclip evaluate ... --no-collapse-gt
 
 它只能证明一件事：**在 OCR 能读出文字的播报上，关键词匹配与去重逻辑没有额外丢失事件。** 这已经是有效信息，但不是准确率。
 
-要得到可信数字，必须：真人逐帧标注（不看引擎输出）→ ≥10 段完整对局 → 覆盖多种画质与机型。
+要得到可信数字，必须：真人完整观看并标注（不看引擎输出）→ ≥10 段完整对局 → 覆盖多种采集设备、画质与帧率；所有纯负样本也必须显式进入 `--negatives` 清单。具体执行步骤见 `docs/ACCURACY_BASELINE.md`。
 
 ## 8. 已知缺口
 
 | 缺口 | 影响 | 计划 |
 | --- | --- | --- |
-| 无法表达"这段视频没有任何事件" | 纯负样本（如 16s 空片段）无法参与评估，误报率会被低估 | 增加 `--negatives` 参数或允许 `event_type=none` 的占位行 |
+| 纯负样本 | 已支持 `--negatives` 清单；必须人工确认整段无目标事件，负样本中的预测全部计为 FP | 数据收集阶段建立并审计负样本清单 |
 | 只按时间点匹配，不比较片段边界 | 后续 V0.2 的切片质量无法评估 | V0.2 增加边界误差指标（±0.5s 内占比） |
 | 不区分"读到了但读错"与"完全没读到" | 调参方向不够明确 | 增加 `--diagnose` 导出漏检时刻的 OCR 原文 |
 
