@@ -7,6 +7,7 @@ const state = {
   bgmMode: "none",
   audioFile: null,
   videoFile: null,
+  bgmVideoPreviewUrl: "",
   jobId: null,
   timer: null,
   anchor: "kills",
@@ -18,6 +19,9 @@ const state = {
   submissionFingerprint: "",
   completedJob: null,
   editorClips: [],
+  editorSources: [],
+  selectedEditorSourceId: "",
+  editorPendingSeek: null,
   selectedEditorClipId: null,
   editorTool: "trim",
 };
@@ -118,8 +122,25 @@ $("bgm-audio").addEventListener("change", (e) => {
   $("bgm-audio-name").textContent = state.audioFile ? state.audioFile.name : "未选择";
 });
 $("bgm-video").addEventListener("change", (e) => {
+  if (state.bgmVideoPreviewUrl) URL.revokeObjectURL(state.bgmVideoPreviewUrl);
   state.videoFile = e.target.files[0] || null;
-  $("bgm-video-name").textContent = state.videoFile ? state.videoFile.name : "未选择";
+  const card = $("bgm-video-card");
+  card.classList.toggle("hidden", !state.videoFile);
+  if (!state.videoFile) {
+    $("bgm-video-preview").removeAttribute("src");
+    $("bgm-video-preview").load();
+    $("bgm-video-name").textContent = "未选择";
+    state.bgmVideoPreviewUrl = "";
+    return;
+  }
+  $("bgm-video-name").textContent = `${state.videoFile.name} · ${fmtSize(state.videoFile.size)}`;
+  state.bgmVideoPreviewUrl = URL.createObjectURL(state.videoFile);
+  $("bgm-video-preview").src = state.bgmVideoPreviewUrl;
+  $("bgm-video-preview").load();
+});
+$("bgm-video-remove").addEventListener("click", () => {
+  $("bgm-video").value = "";
+  $("bgm-video").dispatchEvent(new Event("change"));
 });
 
 /* ---------- 提交 ---------- */
@@ -324,8 +345,13 @@ function renderJob(job) {
 
 function hasEditableClips(job) {
   return job.status === "done" && job.has_output &&
+    Array.isArray(job.sources) && job.sources.length > 0 &&
     Array.isArray(job.clips) &&
-    job.clips.some((clip) => Number(clip.output_end) > Number(clip.output_start));
+    job.clips.some((clip) =>
+      Number(clip.output_end) > Number(clip.output_start) &&
+      job.sources.some((source) => source.filename === clip.video) &&
+      Number(clip.end) > Number(clip.start)
+    );
 }
 
 function finish(job) {
@@ -429,6 +455,95 @@ $("library-refresh").addEventListener("click", () => {
   showDemoToast("已重置本页示例列表；未请求或保存任何服务端数据。");
 });
 const editorVideo = $("editor-video");
+const roughcutVideo = $("roughcut-video");
+function sourceForEditorClip(clip) {
+  return state.editorSources.find((source) => source.id === clip?.sourceId) || null;
+}
+
+function seekEditorVideo(seconds) {
+  state.editorPendingSeek = seconds;
+  if (editorVideo.readyState < 1 || !Number.isFinite(editorVideo.duration)) return;
+  editorVideo.currentTime = Math.max(0, Math.min(seconds, editorVideo.duration));
+  state.editorPendingSeek = null;
+}
+
+function setEditorVideoSource(url, time) {
+  if (editorVideo.dataset.mediaUrl !== url) {
+    editorVideo.dataset.mediaUrl = url;
+    editorVideo.src = url;
+    editorVideo.load();
+  }
+  seekEditorVideo(time);
+}
+
+function loadSelectedSourcePreview() {
+  const clip = activeEditorClip();
+  const source = sourceForEditorClip(clip) ||
+    state.editorSources.find((item) => item.id === state.selectedEditorSourceId);
+  if (!source) return;
+  const time = clip ? clip.inPoint + Number($("editor-playhead").value || 0) : 0;
+  showEditorTime(time);
+  setEditorVideoSource(source.videoUrl, time);
+}
+
+function renderRoughcutOutput(job) {
+  const url = `/api/jobs/${job.id}/video`;
+  if (roughcutVideo.dataset.mediaUrl !== url) {
+    roughcutVideo.dataset.mediaUrl = url;
+    roughcutVideo.src = url;
+    roughcutVideo.load();
+  }
+  $("roughcut-output-meta").textContent =
+    `${fmtTime(job.duration_sec)} · ${job.clip_count} 个片段 · 自动粗剪原始结果`;
+  const list = $("roughcut-clip-list");
+  list.textContent = "";
+  job.clips.forEach((clip, index) => {
+    const source = job.sources.find((item) => item.filename === clip.video);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "roughcut-clip-button";
+    const title = document.createElement("strong");
+    title.textContent = `${index + 1}. ${clip.label || "高光片段"}`;
+    const detail = document.createElement("span");
+    detail.textContent =
+      `${source?.filename || clip.video} · 原片 ${fmtTime(clip.start)}–${fmtTime(clip.end)} · 成片 ${fmtTime(clip.output_start)}–${fmtTime(clip.output_end)}`;
+    button.append(title, detail);
+    button.addEventListener("click", () => {
+      const seek = () => {
+        roughcutVideo.currentTime = Math.min(
+          Number(clip.output_start),
+          Number.isFinite(roughcutVideo.duration) ? roughcutVideo.duration : Number(clip.output_start),
+        );
+      };
+      if (roughcutVideo.readyState >= 1) seek();
+      else roughcutVideo.addEventListener("loadedmetadata", seek, { once: true });
+    });
+    list.appendChild(button);
+  });
+}
+
+function showEditorWorkspace(workspace) {
+  const original = workspace === "original";
+  if (original) roughcutVideo.pause();
+  else editorVideo.pause();
+  $("editor-title").textContent = original ? "原片编辑" : "本次粗剪成片";
+  $("editor-source").textContent = original
+    ? `基于原始素材 · ${state.editorClips.length} 个草稿片段`
+    : "自动粗剪输出 · 只读对照，不含本页编辑";
+  $("original-editor-view").classList.toggle("hidden", !original);
+  $("roughcut-output-view").classList.toggle("hidden", original);
+  $("editor-tab-original").classList.toggle("selected", original);
+  $("editor-tab-original").setAttribute("aria-pressed", String(original));
+  $("editor-tab-roughcut").classList.toggle("selected", !original);
+  $("editor-tab-roughcut").setAttribute("aria-pressed", String(!original));
+  if (original) {
+    $("editor-preview-error").classList.add("hidden");
+    loadSelectedSourcePreview();
+  } else {
+    $("roughcut-preview-error").classList.add("hidden");
+  }
+}
+
 const editorToolTitles = {
   trim: "裁切", split: "分割", order: "片段顺序", speed: "速度",
   filter: "滤镜", transition: "转场",
@@ -451,37 +566,66 @@ function enterFineEditor() {
   const job = state.completedJob;
   if (!job || !hasEditableClips(job)) return;
 
+  state.editorSources = job.sources.map((source) => ({
+    id: String(source.id),
+    filename: source.filename,
+    duration: Number(source.duration_sec),
+    videoUrl: `/api/jobs/${job.id}/sources/${encodeURIComponent(source.id)}/video`,
+  }));
+  const sourceForFilename = new Map(
+    state.editorSources.map((source) => [source.filename, source]),
+  );
   state.editorClips = job.clips
     .map((clip, index) => {
-      const length = Number(clip.output_end) - Number(clip.output_start);
-      if (!Number.isFinite(length) || length <= 0) return null;
+      const source = sourceForFilename.get(clip.video);
+      const sourceStart = Number(clip.start);
+      const sourceEnd = Number(clip.end);
+      if (!source || !Number.isFinite(source.duration) || source.duration <= 0 ||
+          !Number.isFinite(sourceStart) || !Number.isFinite(sourceEnd)) return null;
+      const inPoint = Math.max(0, Math.min(sourceStart, source.duration));
+      const outPoint = Math.max(inPoint, Math.min(sourceEnd, source.duration));
+      if (outPoint <= inPoint) return null;
       return {
         id: clip.clip_id || `clip-${index + 1}`,
         label: clip.label || `高光片段 ${index + 1}`,
-        video: clip.video || "",
-        outputStart: Number(clip.output_start),
-        sourceDuration: length,
-        inPoint: 0,
-        outPoint: length,
+        video: source.filename,
+        sourceId: source.id,
+        sourceUrl: source.videoUrl,
+        sourceDuration: source.duration,
+        inPoint,
+        outPoint,
         speed: 1,
         filter: "原片",
         transition: "无",
       };
     })
     .filter(Boolean);
-  if (state.editorClips.length === 0) return;
+  if (state.editorClips.length === 0) {
+    showDemoToast("此任务没有可映射的原素材时间段，暂时无法进入精剪。");
+    return;
+  }
 
   state.selectedEditorClipId = state.editorClips[0].id;
-  editorVideo.src = `/api/jobs/${job.id}/video`;
-  editorVideo.load();
+  state.selectedEditorSourceId = state.editorClips[0].sourceId;
+  const sourceSelect = $("editor-source-select");
+  sourceSelect.textContent = "";
+  state.editorSources.forEach((source) => {
+    const option = document.createElement("option");
+    option.value = source.id;
+    option.textContent = `${source.filename} · ${fmtTime(source.duration)}`;
+    sourceSelect.appendChild(option);
+  });
+  sourceSelect.value = state.selectedEditorSourceId;
   $("editor-preview-error").classList.add("hidden");
   $("editor-source").textContent =
-    `本次粗剪结果 · ${job.clip_count} 个片段 · 编辑改动未保存`;
+    `原始素材 · 已映射 ${state.editorClips.length} 个粗剪片段 · 编辑改动未保存`;
   document.querySelectorAll(".workspace-view").forEach((view) => {
     view.classList.toggle("hidden", view.id !== "editor-view");
   });
   document.body.classList.add("editing-mode");
   renderFineEditor();
+  renderRoughcutOutput(job);
+  showEditorWorkspace("original");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -506,15 +650,17 @@ function renderFineEditor() {
     const title = document.createElement("strong");
     title.textContent = `${index + 1}. ${clip.label}`;
     const detail = document.createElement("span");
-    detail.textContent = `${clipLength(clip).toFixed(1)} 秒 · ${clip.speed}×`;
+    detail.textContent =
+      `${clipLength(clip).toFixed(1)} 秒 · 原片 ${fmtTime(clip.inPoint)}–${fmtTime(clip.outPoint)}`;
     segment.append(title, detail);
     segment.addEventListener("click", () => {
       state.selectedEditorClipId = clip.id;
-      editorVideo.currentTime = Math.max(0, clip.outputStart + clip.inPoint);
-      showEditorTime(editorVideo.currentTime);
+      state.selectedEditorSourceId = clip.sourceId;
+      $("editor-source-select").value = clip.sourceId;
       $("editor-playhead").value = "0";
       updateFineControls();
       renderFineTimeline();
+      loadSelectedSourcePreview();
     });
     track.appendChild(segment);
   });
@@ -539,7 +685,10 @@ function renderFineTimeline() {
     const title = element.querySelector("strong");
     if (title) title.textContent = `${index + 1}. ${clip.label}`;
     const detail = element.querySelector("span");
-    if (detail) detail.textContent = `${clipLength(clip).toFixed(1)} 秒 · ${clip.speed}×`;
+    if (detail) {
+      detail.textContent =
+        `${clipLength(clip).toFixed(1)} 秒 · 原片 ${fmtTime(clip.inPoint)}–${fmtTime(clip.outPoint)}`;
+    }
   });
   const index = state.editorClips.findIndex((clip) => clip.id === state.selectedEditorClipId);
   $("clip-left").disabled = index <= 0;
@@ -570,10 +719,7 @@ function updateTrimVisual() {
   const duration = Math.max(0.1, clip.sourceDuration);
   const startPercent = Math.min(100, clip.inPoint / duration * 100);
   const endPercent = Math.min(100, clip.outPoint / duration * 100);
-  const playhead = Math.min(
-    clip.outPoint,
-    clip.inPoint + Number($("editor-playhead").value || 0),
-  );
+  const playhead = Math.min(clip.outPoint, clip.inPoint + Number($("editor-playhead").value || 0));
   $("trim-selection").style.left = `${startPercent}%`;
   $("trim-selection").style.width = `${Math.max(0, endPercent - startPercent)}%`;
   inHandle.style.left = `${startPercent}%`;
@@ -621,6 +767,7 @@ function setTrimBoundary(handle, requestedValue) {
   setEditorStatus("裁切范围已更新到本页草稿；尚未保存或重新渲染。");
   renderFineTimeline();
   updateFineControls();
+  loadSelectedSourcePreview();
 }
 
 function updateFineControls() {
@@ -673,6 +820,39 @@ function setEditorStatus(message) {
 $("open-fine-editor").addEventListener("click", enterFineEditor);
 $("editor-back").addEventListener("click", leaveFineEditor);
 $("editor-done").addEventListener("click", leaveFineEditor);
+$("editor-tab-original").addEventListener("click", () => showEditorWorkspace("original"));
+$("editor-tab-roughcut").addEventListener("click", () => showEditorWorkspace("roughcut"));
+$("editor-source-select").addEventListener("change", (event) => {
+  state.selectedEditorSourceId = event.target.value;
+});
+$("add-source-clip").addEventListener("click", () => {
+  const source = state.editorSources.find(
+    (item) => item.id === state.selectedEditorSourceId,
+  );
+  if (!source || !Number.isFinite(source.duration) || source.duration <= 0) {
+    showDemoToast("无法读取所选原片时长，暂时不能加入编辑草稿。");
+    return;
+  }
+  const clip = {
+    id: `source-${source.id}-${Date.now()}`,
+    label: `${source.filename} · 原片`,
+    video: source.filename,
+    sourceId: source.id,
+    sourceUrl: source.videoUrl,
+    sourceDuration: source.duration,
+    inPoint: 0,
+    outPoint: source.duration,
+    speed: 1,
+    filter: "原片",
+    transition: "无",
+  };
+  state.editorClips.push(clip);
+  state.selectedEditorClipId = clip.id;
+  $("editor-playhead").value = "0";
+  setEditorStatus("已把原始素材加入成片草稿；请用裁切把手选取需要的时段。改动尚未保存或渲染。");
+  renderFineEditor();
+  showEditorWorkspace("original");
+});
 $("editor-play-toggle").addEventListener("click", () => {
   if (editorVideo.paused) editorVideo.play().catch(() => {
     $("editor-preview-error").textContent = "预览暂时无法播放，请检查视频解码支持。";
@@ -681,23 +861,41 @@ $("editor-play-toggle").addEventListener("click", () => {
   else editorVideo.pause();
 });
 editorVideo.addEventListener("error", () => {
-  $("editor-preview-error").textContent = "本次粗剪预览无法播放；可返回结果页下载后用本机播放器打开。";
+  $("editor-preview-error").textContent =
+    "原始素材暂时无法在浏览器预览；请确认本机任务上传文件仍可用。";
   $("editor-preview-error").classList.remove("hidden");
+});
+roughcutVideo.addEventListener("error", () => {
+  $("roughcut-preview-error").textContent =
+    "本次粗剪成片暂时无法在浏览器预览；可返回结果页下载后用本机播放器打开。";
+  $("roughcut-preview-error").classList.remove("hidden");
+});
+editorVideo.addEventListener("loadedmetadata", () => {
+  if (state.editorPendingSeek === null) return;
+  const seconds = state.editorPendingSeek;
+  if (Number.isFinite(editorVideo.duration)) {
+    editorVideo.currentTime = Math.max(0, Math.min(seconds, editorVideo.duration));
+    state.editorPendingSeek = null;
+  }
 });
 editorVideo.addEventListener("timeupdate", () => {
   const clip = activeEditorClip();
   if (!clip) return;
-  const localTime = editorVideo.currentTime - clip.outputStart - clip.inPoint;
+  const localTime = editorVideo.currentTime - clip.inPoint;
   if (localTime >= 0 && localTime <= clipLength(clip)) {
     $("editor-playhead").value = localTime;
     showEditorTime(editorVideo.currentTime);
+    updateTrimVisual();
+  } else if (editorVideo.currentTime > clip.outPoint) {
+    editorVideo.pause();
+    editorVideo.currentTime = clip.outPoint;
   }
 });
 $("editor-playhead").addEventListener("input", (event) => {
   const clip = activeEditorClip();
   if (!clip) return;
   const localTime = Number(event.target.value);
-  editorVideo.currentTime = clip.outputStart + clip.inPoint + localTime;
+  editorVideo.currentTime = clip.inPoint + localTime;
   showEditorTime(editorVideo.currentTime);
   $("split-current").disabled =
     localTime <= 0.1 || localTime >= clipLength(clip) - 0.1;
@@ -786,6 +984,7 @@ $("split-current").addEventListener("click", () => {
   $("editor-playhead").value = "0";
   setEditorStatus("已在播放头处分割本次粗剪片段；改动仅暂存于页面。");
   renderFineEditor();
+  loadSelectedSourcePreview();
 });
 function moveEditorClip(offset) {
   const index = state.editorClips.findIndex((clip) => clip.id === state.selectedEditorClipId);
@@ -804,8 +1003,13 @@ $("clip-delete").addEventListener("click", () => {
   state.editorClips.splice(index, 1);
   const next = state.editorClips[Math.min(index, state.editorClips.length - 1)];
   state.selectedEditorClipId = next?.id || null;
+  if (next) {
+    state.selectedEditorSourceId = next.sourceId;
+    $("editor-source-select").value = next.sourceId;
+  }
   setEditorStatus("片段已从本页编辑草稿移除；本次粗剪原结果保持不变。");
   renderFineEditor();
+  showEditorWorkspace("original");
 });
 document.querySelectorAll("[data-fine-tool]").forEach((button) => {
   button.addEventListener("click", () => {

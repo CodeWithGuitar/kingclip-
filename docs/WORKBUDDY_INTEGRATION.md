@@ -38,7 +38,11 @@ The product prototype communicates a 30-day media-retention policy. The backend 
 
 Initialize the editor from a completed auto-clip job, not from an unrelated empty project. Only show the precision-edit entry when the job has `status=done`, a real output, and one or more clips. For example, expose an editor document initializer keyed by the job (`POST /api/v1/jobs/{job_id}/edit` or an equivalent project-scoped operation), mapping each rough-cut clip to its source media and preserving the auto-clip order and output bounds. Failed jobs and successful jobs with no clips must not expose the entry point; if a sample is shown in an empty editor state, label it as a prototype sample and never mix it into the job's actual clip list.
 
-The mobile editor presents the selected clip's in/out handles directly on its trim rail and the playhead on that same time scale. Tapping the rail seeks within the selected clip; splitting is enabled only for an interior playhead position. Keep the precise in/out values and the split ranges tied to the same source-media time base.
+The editor is source-based: retain an authorized reference to each uploaded original and provide seekable source playback alongside a separate preview of the immutable auto-rough-cut result. Map each rough-cut clip to its original `source_media_id` and source-time interval; the selected clip's trim rail uses the full original-source duration, so extending its handles can recover footage outside the initial rough-cut window. Allow adding an original source to the edit sequence, then trimming it to the desired interval. Keep the rough-cut preview clearly labeled as the unedited snapshot until a real render exists.
+
+The local demo exposes this behavior through `GET /api/jobs/{job_id}/sources/{source_id}/video`; only sources belonging to that completed job and stored under its upload root may be streamed, with byte-range seeking. A SaaS implementation must replace this with an authenticated, project-scoped media route and must not accept client-supplied filesystem paths.
+
+The mobile editor presents the selected clip's in/out handles directly on its trim rail and the playhead on that same source-time scale. Tapping the rail seeks within the original source; splitting is enabled only for an interior playhead position. Keep the precise in/out values and the split ranges tied to the same source-media time base.
 
 Persist the editor state independently from the existing local `Job` object:
 

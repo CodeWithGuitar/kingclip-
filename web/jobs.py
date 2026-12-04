@@ -72,6 +72,13 @@ class JobClip:
 
 
 @dataclass
+class JobSource:
+    source_id: str
+    filename: str
+    duration_sec: float = 0.0
+
+
+@dataclass
 class Job:
     id: str
     status: str = "queued"
@@ -82,6 +89,8 @@ class Job:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     videos: list[str] = field(default_factory=list)
+    source_paths: list[Path] = field(default_factory=list)
+    sources: list[JobSource] = field(default_factory=list)
     clips: list[JobClip] = field(default_factory=list)
     output_path: Path | None = None
     duration_sec: float = 0.0
@@ -102,6 +111,14 @@ class Job:
             "message": self.message,
             "error": self.error,
             "videos": self.videos,
+            "sources": [
+                {
+                    "id": source.source_id,
+                    "filename": source.filename,
+                    "duration_sec": round(source.duration_sec, 2),
+                }
+                for source in self.sources
+            ],
             "clip_count": len(self.clips),
             "anchor": self.anchor,
             "anchor_label": ANCHOR_LABELS.get(self.anchor, self.anchor),
@@ -162,6 +179,11 @@ class JobManager:
         job = Job(
             id=job_id,
             videos=[p.name for p in video_paths],
+            source_paths=list(video_paths),
+            sources=[
+                JobSource(source_id=str(index), filename=path.name)
+                for index, path in enumerate(video_paths)
+            ],
             work_dir=work_dir,
             bgm_source=bgm_source,
             anchor=anchor,
@@ -210,6 +232,7 @@ class JobManager:
             "updated_at": job.updated_at,
             "work_dir": str(job.work_dir) if job.work_dir else None,
             "output_path": str(job.output_path) if job.output_path else None,
+            "source_paths": [str(path) for path in job.source_paths],
             "submission_key": job.submission_key,
         }
         target = self._state_dir / f"{job.id}.json"
@@ -231,6 +254,12 @@ class JobManager:
                 output_path = Path(data["output_path"]) if data.get("output_path") else None
                 if output_path is not None:
                     output_path.resolve().relative_to(work_dir.resolve())
+                source_root = self.work_root.parent / "uploads"
+                source_paths = []
+                for raw_path in data.get("source_paths", []):
+                    source_path = Path(raw_path).resolve()
+                    source_path.relative_to(source_root.resolve())
+                    source_paths.append(source_path)
                 job = Job(
                     id=job_id,
                     status=str(data["status"]),
@@ -241,6 +270,15 @@ class JobManager:
                     created_at=float(data.get("created_at", time.time())),
                     updated_at=float(data.get("updated_at", time.time())),
                     videos=list(data.get("videos", [])),
+                    source_paths=source_paths,
+                    sources=[
+                        JobSource(
+                            source_id=str(source["id"]),
+                            filename=str(source["filename"]),
+                            duration_sec=float(source.get("duration_sec", 0.0)),
+                        )
+                        for source in data.get("sources", [])
+                    ],
                     clips=[JobClip(**clip) for clip in data.get("clips", [])],
                     output_path=output_path,
                     duration_sec=float(data.get("duration_sec", 0.0)),
@@ -316,6 +354,17 @@ class JobManager:
                 raise JobError(f"总时长超过 {MAX_TOTAL_DURATION // 60} 分钟，请分段处理")
             plans_by_video.append((path, meta, plans))
 
+        self._update(
+            job,
+            sources=[
+                JobSource(
+                    source_id=str(index),
+                    filename=path.name,
+                    duration_sec=meta.duration_sec,
+                )
+                for index, (path, meta, _plans) in enumerate(plans_by_video)
+            ],
+        )
         all_plans = [p for _path, _m, plans in plans_by_video for p in plans]
         if not all_plans:
             raise JobError(self._no_anchor_hint(job))

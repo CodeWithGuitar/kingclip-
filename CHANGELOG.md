@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+- **参考视频选择：** 从参考视频提取音乐时，在选择控件下方显示已选文件名、体积和本机预览，并支持移除；素材仅在提交剪辑任务时上传。
+- **原片基准精剪：** 成片结果仍可单独对照预览；精剪时间轴改为映射回上传原片的真实时间范围，裁切可扩展到粗剪窗口之外，并可把任一原片加入成片草稿后再裁切。原片通过仅限本任务、支持 Range 的本地媒体路由预览；改动仍未保存或渲染。
+- **精剪工作区区分：** 将“原片编辑”与“本次粗剪成片”做成内容独立的两个工作区。粗剪页有独立成片播放器、片段清单与成片时间跳转；原片页保留原素材时间轴和编辑工具。
 - **精剪裁切/分割：** 在选中片段上增加可拖动的入/出点把手、播放头标记和时间读数；时间轴可直接定位播放头，分割按钮仅在有效切点启用。工具切换不再重置播放头，无片段时隐藏裁切轨道；精细滑块仍可调整，所有更改仍只保存在页面草稿中。更新脚本与样式资源版本以刷新预览缓存。
 - **精剪流程：** 移除顶栏独立编辑器入口；仅在自动粗剪成功且有实际片段时，从结果页进入全屏手机精剪页。编辑器使用本次粗剪结果预览与片段映射，并提供裁切、分割、排序、删除、速度、滤镜和转场操作；页面状态不冒充已保存或已重新渲染。
 - **SaaS frontend prototype:** Add mobile views for sign-in entry, example project/media library with a clearly stated 30-day policy, and a stateful rough-cut timeline editor. OAuth, persistence, uploads, and exports remain marked as pending Workbuddy integration; the existing local auto-clip flow is retained.

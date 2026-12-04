@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from web.app import create_app
-from web.jobs import ANCHORS, Job
+from web.jobs import ANCHORS, Job, JobSource
 
 
 def test_web_anchor_choices_exclude_team_score():
@@ -79,5 +79,64 @@ def test_result_video_supports_byte_range_requests(tmp_path: Path):
         assert response.status_code == 206
         assert response.content == bytes(range(10))
         assert response.headers["content-range"] == "bytes 0-9/1024"
+    finally:
+        manager.shutdown()
+
+
+def test_original_source_video_is_seekable_and_scoped_to_job_uploads(tmp_path: Path):
+    web_root = tmp_path / "web"
+    source_path = web_root / "uploads" / "batch" / "match.mp4"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_bytes(bytes(range(128)))
+    app = create_app(web_root)
+    manager = app.state.manager
+    job = Job(
+        id="f1f2f3f4f5f6",
+        status="done",
+        source_paths=[source_path],
+        sources=[JobSource(source_id="0", filename="match.mp4", duration_sec=12.0)],
+    )
+    with manager._lock:
+        manager._jobs[job.id] = job
+
+    try:
+        with TestClient(app) as client:
+            response = client.get(
+                f"/api/jobs/{job.id}/sources/0/video",
+                headers={"Range": "bytes=4-9"},
+            )
+            unknown_source = client.get(f"/api/jobs/{job.id}/sources/1/video")
+            job.status = "failed"
+            wrong_job_state = client.get(
+                f"/api/jobs/{job.id}/sources/0/video",
+            )
+        assert response.status_code == 206
+        assert response.content == bytes(range(4, 10))
+        assert response.headers["content-range"] == "bytes 4-9/128"
+        assert unknown_source.status_code == 404
+        assert wrong_job_state.status_code == 404
+    finally:
+        manager.shutdown()
+
+
+def test_original_source_endpoint_rejects_paths_outside_upload_root(tmp_path: Path):
+    web_root = tmp_path / "web"
+    outside_path = tmp_path / "private.mp4"
+    outside_path.write_bytes(b"not an uploaded source")
+    app = create_app(web_root)
+    manager = app.state.manager
+    job = Job(
+        id="a1a2a3a4a5a6",
+        status="done",
+        source_paths=[outside_path],
+        sources=[JobSource(source_id="0", filename="private.mp4", duration_sec=1.0)],
+    )
+    with manager._lock:
+        manager._jobs[job.id] = job
+
+    try:
+        with TestClient(app) as client:
+            response = client.get(f"/api/jobs/{job.id}/sources/0/video")
+        assert response.status_code == 404
     finally:
         manager.shutdown()

@@ -140,3 +140,21 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** No live KuaYing app session or real gameplay video was available for direct side-by-side validation. Save/export and re-render remain pending Workbuddy.
 
 **Rollback:** Revert this focused trim/split interaction checkpoint; retain the result-launched editor flow.
+
+## Original-source fine-editing and reference-video visibility (2026-12-04)
+
+**Scope:** Make the selected background-music reference video visible after picking it. Base precision editing on uploaded original footage, while preserving access to the generated rough-cut result and allowing original footage to be added into the page-local edit draft.
+
+**Changes:** The reference-video picker now displays a local preview, the selected filename/size, upload timing, and a remove action. Completed jobs retain a source-media index and duration metadata in their job state; source paths are persisted privately and restored only when they remain under the local upload root. Added a job-scoped, byte-range source-video route that rejects non-completed jobs, unknown source IDs, missing files, and paths outside that root. The fine editor now seeks the mapped original source for each rough-cut clip; trim handles use the full source duration and begin at the detected clip's real source-time bounds, so extending them can include footage outside the rough-cut window. Users can add another uploaded original to the local draft and trim it. “原片编辑” and “本次粗剪成片” are now distinct workspaces: the former contains the source-based editing timeline, while the latter has its own output player and selectable rough-cut clip list. The result is explicitly labeled as the immutable auto-rough-cut snapshot; save/export remain unimplemented.
+
+**Validation:**
+- `.\.venv\Scripts\python.exe -m pytest tests\unit\test_web_jobs.py tests\unit\test_web_api_reliability.py --basetemp C:\Temp\kingclip-source-unit -q` — 9 passed.
+- `.\.venv\Scripts\python.exe -m pytest tests\integration\test_web_api.py::test_index_page_served tests\integration\test_web_api.py::test_result_launched_editor_script_is_served tests\integration\test_web_api.py::test_roughcut_editor_styles_include_mobile_timeline_controls tests\integration\test_web_api.py::test_full_job_without_bgm tests\unit\test_web_jobs.py tests\unit\test_web_api_reliability.py --basetemp C:\Temp\kingclip-source-web-check-retry -q` — 13 passed, including a real synthetic upload job and range-read of its retained original.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-source-full -q` — full regression suite passed.
+- `.\.venv\Scripts\ruff.exe check src tests web` and `git diff --check` — passed.
+- Browser checks at 360px, 390px, and 430px: no horizontal overflow; editor controls at least 44px tall; confirmed source-time mapping (8–13 seconds on a 20-second source), playhead seeking, adding another original source, and switching between distinct original-edit and rough-cut-result workspaces. The rough-cut workspace has its own output player and selectable clip list; the original-edit workspace has the source preview and editing timeline. Simulated reference-file selection displayed its filename/size and local blob preview.
+- Refreshed 8018 preview; `/api/health` returned HTTP 200 and `/` served the updated `roughcut-editor-6` assets.
+
+**Not validated:** No user gameplay source or physical phone was available; the browser fixture was explicitly prototype data, and no real footage accuracy or playback compatibility is claimed. The generated rough-cut preview remains an immutable snapshot; page-local changes are not persisted or re-rendered. The local demo retains uploaded source files with its job data and does not yet enforce a 30-day expiry.
+
+**Rollback:** Revert this focused original-source editor checkpoint; retain the previous fine-trim interaction and result-launched editor flow.

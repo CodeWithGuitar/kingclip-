@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from web.jobs import Job, JobClip, JobManager
+from web.jobs import Job, JobClip, JobManager, JobSource
 
 
 def test_restart_marks_active_jobs_interrupted_and_preserves_progress(tmp_path: Path):
@@ -11,6 +11,10 @@ def test_restart_marks_active_jobs_interrupted_and_preserves_progress(tmp_path: 
     job_id = "a1b2c3d4e5f6"
     work_dir = root / job_id
     work_dir.mkdir()
+    source_root = root.parent / "uploads" / "batch"
+    source_root.mkdir(parents=True)
+    source_path = source_root / "match.mp4"
+    source_path.write_bytes(b"original")
     job = Job(
         id=job_id,
         status="running",
@@ -18,6 +22,8 @@ def test_restart_marks_active_jobs_interrupted_and_preserves_progress(tmp_path: 
         progress=37.5,
         message="正在识别",
         videos=["match.mp4"],
+        source_paths=[source_path],
+        sources=[JobSource(source_id="0", filename="match.mp4", duration_sec=20.0)],
         clips=[
             JobClip(
                 clip_id="match:000",
@@ -48,6 +54,8 @@ def test_restart_marks_active_jobs_interrupted_and_preserves_progress(tmp_path: 
         assert recovered.progress == 37.5
         assert "服务在任务完成前重启" in recovered.error
         assert recovered.clips[0].clip_id == "match:000"
+        assert recovered.source_paths == [source_path]
+        assert recovered.sources[0].duration_sec == 20.0
         assert restored.get_by_submission_key("submission-1") is recovered
     finally:
         restored.shutdown()

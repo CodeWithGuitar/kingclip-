@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=roughcut-editor-3" />
+<link rel="stylesheet" href="/style.css?v=roughcut-editor-6" />
 </head>
 <body>
 <header class="topbar">
@@ -116,7 +116,15 @@
     <div class="sub-upload" id="bgm-video-box">
       <input type="file" id="bgm-video" accept="video/*" hidden />
       <button class="ghost" type="button" data-target="bgm-video">选择参考视频</button>
-      <span class="picked" id="bgm-video-name">未选择</span>
+      <div class="bgm-video-card hidden" id="bgm-video-card">
+        <video id="bgm-video-preview" muted playsinline controls preload="metadata"></video>
+        <div class="bgm-video-details">
+          <strong>已选择参考视频</strong>
+          <span class="picked" id="bgm-video-name">未选择</span>
+          <span class="bgm-video-note" id="bgm-video-note">仅在开始剪辑时上传并提取音轨</span>
+          <button class="ghost" id="bgm-video-remove" type="button">移除参考视频</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -237,9 +245,22 @@
       <div><h2 id="editor-title">精剪</h2><span class="fine-source" id="editor-source">本次粗剪结果 · 未保存</span></div>
       <button class="fine-done" id="editor-done" type="button">返回</button>
     </header>
+    <nav class="fine-view-tabs" aria-label="精剪工作区">
+      <button id="editor-tab-original" type="button" class="selected" aria-pressed="true">原片编辑</button>
+      <button id="editor-tab-roughcut" type="button" aria-pressed="false">本次粗剪成片</button>
+    </nav>
+    <div id="original-editor-view">
+    <section class="fine-source-dock" aria-label="原始素材与粗剪成片">
+      <label class="fine-source-select-label" for="editor-source-select">原始素材</label>
+      <div class="fine-source-select-row">
+        <select id="editor-source-select" aria-label="选择原始素材"></select>
+        <button class="fine-add-source" id="add-source-clip" type="button">加入原片</button>
+      </div>
+      <p>下方时间轴直接对应原始素材，可把粗剪片段向前后扩展，或加入其他原片片段。</p>
+    </section>
     <div class="fine-preview">
       <video id="editor-video" playsinline controls preload="metadata"></video>
-      <span class="fine-preview-label">本次粗剪预览</span>
+      <span class="fine-preview-label" id="editor-preview-label">原始素材预览</span>
       <span class="fine-preview-error hidden" id="editor-preview-error"></span>
     </div>
     <div class="fine-timebar">
@@ -247,7 +268,7 @@
       <input id="editor-playhead" type="range" min="0" max="1" step="0.1" value="0" aria-label="精剪播放头" />
       <span id="editor-time-label">00:00.0</span>
     </div>
-    <section class="fine-timeline" aria-label="本次粗剪时间轴">
+    <section class="fine-timeline" aria-label="以原始素材为基准的精剪时间轴">
       <div class="fine-timeline-head">
         <strong>时间轴</strong>
         <span id="fine-clip-count">0 个片段</span>
@@ -255,7 +276,7 @@
       <div class="fine-trim-control" id="fine-trim-control">
         <div class="fine-trim-head">
           <strong id="trim-clip-name">选择一个片段</strong>
-          <span>拖动两侧把手裁切</span>
+          <span>原片范围 · 拖动把手裁切</span>
         </div>
         <div class="fine-trim-times"><span id="trim-in-time">入点 00:00.0</span><span id="trim-out-time">出点 00:00.0</span></div>
         <div class="fine-trim-track" id="trim-track" aria-label="拖动把手设置裁切范围">
@@ -264,7 +285,7 @@
           <button class="fine-trim-handle" id="trim-in-handle" type="button" role="slider" aria-label="裁切入点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
           <button class="fine-trim-handle" id="trim-out-handle" type="button" role="slider" aria-label="裁切出点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
         </div>
-        <div class="fine-trim-scale"><span>片段起点</span><span id="trim-source-duration">00:00.0</span></div>
+        <div class="fine-trim-scale"><span>原片起点</span><span id="trim-source-duration">00:00.0</span></div>
       </div>
       <div class="fine-ruler" aria-hidden="true"><span>00:00</span><span>片段顺序即成片顺序</span><span id="fine-total-time">00:00</span></div>
       <div class="fine-track" id="fine-track"></div>
@@ -323,6 +344,23 @@
       <button type="button" data-fine-tool="filter"><span>◐</span>滤镜</button>
       <button type="button" data-fine-tool="transition"><span>◫</span>转场</button>
     </nav>
+    </div>
+    <section class="roughcut-output-view hidden" id="roughcut-output-view" aria-label="本次粗剪成片">
+      <div class="roughcut-output-heading">
+        <div><strong>本次自动粗剪成片</strong><span id="roughcut-output-meta">原片 · 0 个片段</span></div>
+        <span class="roughcut-badge">只读结果</span>
+      </div>
+      <div class="fine-preview">
+        <video id="roughcut-video" playsinline controls preload="metadata"></video>
+        <span class="fine-preview-label">自动粗剪原始成片</span>
+        <span class="fine-preview-error hidden" id="roughcut-preview-error"></span>
+      </div>
+      <p class="roughcut-output-note">这是自动粗剪生成的原始结果，不会随原片编辑中的草稿改动。可点选下方片段跳到成片对应位置。</p>
+      <section class="roughcut-clip-panel" aria-label="粗剪片段清单">
+        <strong>本次入选片段</strong>
+        <div id="roughcut-clip-list"></div>
+      </section>
+    </section>
   </section>
 </main>
 
@@ -344,6 +382,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=roughcut-editor-3"></script>
+<script src="/app.js?v=roughcut-editor-6"></script>
 </body>
 </html>

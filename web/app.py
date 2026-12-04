@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import shutil
 import threading
 import uuid
@@ -175,6 +176,34 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             job.output_path,
             media_type="video/mp4",
             filename=f"kingclip_{job_id}.mp4",
+            content_disposition_type="inline",
+        )
+
+    @app.get("/api/jobs/{job_id}/sources/{source_id}/video")
+    def get_source_video(job_id: str, source_id: str) -> FileResponse:
+        job = manager.get(job_id)
+        if job is None or job.status != "done":
+            raise HTTPException(404, "原始素材不可用")
+        source_index = next(
+            (index for index, source in enumerate(job.sources)
+             if source.source_id == source_id),
+            None,
+        )
+        if source_index is None or source_index >= len(job.source_paths):
+            raise HTTPException(404, "原始素材不存在")
+
+        source_path = job.source_paths[source_index].resolve()
+        try:
+            source_path.relative_to(upload_dir.resolve())
+        except ValueError as exc:
+            raise HTTPException(404, "原始素材不可用") from exc
+        if not source_path.is_file():
+            raise HTTPException(410, "原始素材已不可用")
+        source = job.sources[source_index]
+        return FileResponse(
+            source_path,
+            media_type=mimetypes.guess_type(source.filename)[0] or "application/octet-stream",
+            filename=source.filename,
             content_disposition_type="inline",
         )
 

@@ -53,7 +53,7 @@ def test_index_page_served(client):
     assert "观战用这个" not in resp.text
     assert "自己打的录屏用这个" not in resp.text
     assert "error-hint" in resp.text
-    assert 'src="/app.js?v=roughcut-editor-3"' in resp.text
+    assert 'src="/app.js?v=roughcut-editor-6"' in resp.text
     assert "library-view" in resp.text
     assert "editor-view" in resp.text
     assert 'data-view="editor-view"' not in resp.text
@@ -64,22 +64,42 @@ def test_index_page_served(client):
     assert "Prototype sample · 非本次结果" in resp.text
     assert 'id="trim-in-handle"' in resp.text
     assert 'id="trim-out-handle"' in resp.text
-    assert "拖动两侧把手裁切" in resp.text
+    assert "原片范围 · 拖动把手裁切" in resp.text
     assert "竖线会同步移动" in resp.text
+    assert 'id="bgm-video-card"' in resp.text
+    assert 'id="bgm-video-preview"' in resp.text
+    assert 'id="editor-source-select"' in resp.text
+    assert 'id="add-source-clip"' in resp.text
+    assert 'id="editor-tab-original"' in resp.text
+    assert 'id="editor-tab-roughcut"' in resp.text
+    assert 'id="original-editor-view"' in resp.text
+    assert 'id="roughcut-output-view"' in resp.text
+    assert 'id="roughcut-video"' in resp.text
+    assert 'id="roughcut-clip-list"' in resp.text
     assert "30 天" in resp.text
     assert "示例数据" in resp.text
     assert "OAuth 待 Workbuddy 接入" in resp.text
     assert "导出成片" in resp.text
-    assert 'href="/style.css?v=roughcut-editor-3"' in resp.text
+    assert 'href="/style.css?v=roughcut-editor-6"' in resp.text
 
 
 def test_result_launched_editor_script_is_served(client):
-    response = client.get("/app.js?v=roughcut-editor-3")
+    response = client.get("/app.js?v=roughcut-editor-6")
     assert response.status_code == 200
     assert "selectWorkspaceView" in response.text
     assert "enterFineEditor" in response.text
     assert "function hasEditableClips(job)" in response.text
     assert 'job.status === "done" && job.has_output' in response.text
+    assert "clip.start" in response.text
+    assert "source.duration_sec" in response.text
+    assert "showEditorWorkspace" in response.text
+    assert "renderRoughcutOutput" in response.text
+    assert "source.videoUrl" in response.text
+    assert "add-source-clip" in response.text
+    assert "URL.createObjectURL(state.videoFile)" in response.text
+    assert '$("roughcut-clip-list")' in response.text
+    assert '$("editor-tab-original")' in response.text
+    assert '$("editor-tab-roughcut")' in response.text
     assert "clip.output_end" in response.text
     assert "split-current" in response.text
     assert "setTrimBoundary" in response.text
@@ -94,7 +114,7 @@ def test_result_launched_editor_script_is_served(client):
 
 
 def test_roughcut_editor_styles_include_mobile_timeline_controls(client):
-    response = client.get("/style.css?v=roughcut-editor-3")
+    response = client.get("/style.css?v=roughcut-editor-6")
     assert response.status_code == 200
     assert "appearance: none" in response.text
     assert "min-height: 44px" in response.text
@@ -135,6 +155,8 @@ def test_full_job_without_bgm(client, synth_video):
     assert final["duration_sec"] > 0
     assert final["has_output"] is True
     assert final["bgm_source"] == ""
+    assert final["sources"][0]["filename"] == final["clips"][0]["video"]
+    assert final["sources"][0]["duration_sec"] > 0
 
     # 事件应带中文标签，前端直接展示
     labels = [c["label"] for c in final["clips"]]
@@ -146,6 +168,12 @@ def test_full_job_without_bgm(client, synth_video):
     assert media.status_code == 200
     assert media.headers["content-type"].startswith("video/mp4")
     assert len(media.content) > 10_000
+    source = client.get(
+        f"/api/jobs/{job_id}/sources/{final['sources'][0]['id']}/video",
+        headers={"Range": "bytes=0-9"},
+    )
+    assert source.status_code == 206
+    assert len(source.content) == 10
 
     dl = client.get(f"/api/jobs/{job_id}/download")
     assert dl.status_code == 200

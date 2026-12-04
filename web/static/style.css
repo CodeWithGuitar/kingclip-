@@ -108,7 +108,21 @@ main { max-width: 980px; margin: 0 auto; padding: 0 28px 60px; display: grid; ga
 
 .sub-upload { display: none; align-items: center; gap: 12px; margin-top: 12px; }
 .sub-upload.active { display: flex; }
+#bgm-video-box.active { align-items: stretch; flex-direction: column; }
 .picked { font-size: 12px; color: var(--muted); }
+.bgm-video-card {
+  display: grid; grid-template-columns: 140px minmax(0, 1fr); align-items: center; gap: 10px;
+  width: 100%; padding: 9px; border: 1px solid #3c4654; border-radius: 10px;
+  background: #10151c;
+}
+.bgm-video-card video {
+  display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 6px; background: #050609;
+}
+.bgm-video-details { display: grid; justify-items: start; gap: 5px; min-width: 0; }
+.bgm-video-details strong { color: var(--text); font-size: 12px; }
+.bgm-video-details .picked { overflow-wrap: anywhere; }
+.bgm-video-note { color: var(--muted); font-size: 10px; }
+.bgm-video-details .ghost { min-height: 36px; padding: 5px 9px; font-size: 11px; }
 
 /* 按钮 */
 button, .primary, .ghost { font-family: inherit; cursor: pointer; border-radius: 10px; font-size: 14px; }
@@ -170,6 +184,8 @@ footer { max-width: 980px; margin: 0 auto; padding: 0 28px 40px; color: var(--mu
   .sub-upload.active { align-items: stretch; flex-direction: column; gap: 8px; }
   .sub-upload .ghost { min-height: 44px; }
   .picked { overflow-wrap: anywhere; }
+  .bgm-video-card { grid-template-columns: 112px minmax(0, 1fr); }
+  .bgm-video-details .ghost { min-height: 40px; }
   .actions {
     position: fixed; left: 12px; right: 12px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 5;
     flex-direction: column; align-items: stretch; gap: 8px; padding: 10px;
@@ -566,6 +582,55 @@ body.prototype-mode footer { padding-bottom: 32px; }
 .fine-editor-head > div { grid-column: 1; grid-row: 2; }
 .fine-editor-head h2 { margin: 0; font-size: 19px; line-height: 1.25; }
 .fine-source { color: var(--muted); font-size: 11px; }
+.fine-view-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 5px;
+  border: 1px solid #343c49; border-radius: 11px; background: #10151c;
+}
+.fine-view-tabs button {
+  min-height: 44px; padding: 7px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 700;
+}
+.fine-view-tabs button.selected {
+  border-color: #b88e39; background: #302919; color: var(--gold);
+}
+#original-editor-view { display: grid; gap: 10px; min-width: 0; }
+.fine-source-dock {
+  display: grid; gap: 8px; padding: 10px; border: 1px solid #343c49; border-radius: 11px;
+  background: #141922;
+}
+.fine-source-select-label { color: var(--muted); font-size: 11px; }
+.fine-source-select-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
+.fine-source-select-row select,
+.fine-add-source { min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid #3d4653; border-radius: 9px; }
+.fine-source-select-row select { background: #0e1218; color: var(--text); }
+.fine-add-source { background: #302919; color: var(--gold); border-color: #66532a; font-weight: 700; }
+.fine-source-dock p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
+.roughcut-output-view { display: grid; gap: 10px; min-width: 0; }
+.roughcut-output-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 11px; border: 1px solid #343c49; border-radius: 11px; background: #141922;
+}
+.roughcut-output-heading > div { display: grid; gap: 4px; min-width: 0; }
+.roughcut-output-heading strong { color: var(--text); font-size: 13px; }
+.roughcut-output-heading span { color: var(--muted); font-size: 10px; }
+.roughcut-output-heading .roughcut-badge {
+  flex: none; padding: 5px 8px; border: 1px solid #536274; border-radius: 99px;
+  color: #c7d7e8; font-size: 10px;
+}
+.roughcut-output-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.roughcut-clip-panel {
+  display: grid; gap: 8px; padding: 11px; border: 1px solid #343c49; border-radius: 11px;
+  background: linear-gradient(180deg, #191e27, #12161d);
+}
+.roughcut-clip-panel > strong { color: var(--text); font-size: 12px; }
+#roughcut-clip-list { display: grid; gap: 6px; }
+.roughcut-clip-button {
+  display: grid; gap: 4px; min-height: 52px; padding: 8px 10px; border: 1px solid #3b4654;
+  border-radius: 9px; background: #10151c; color: var(--text); text-align: left;
+}
+.roughcut-clip-button strong { font-size: 11px; }
+.roughcut-clip-button span { color: var(--muted); font-size: 10px; }
+.roughcut-clip-button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .fine-done {
   grid-column: 2; grid-row: 1 / span 2; min-width: 68px; min-height: 44px;
   border: 1px solid #66532a; border-radius: 10px;
