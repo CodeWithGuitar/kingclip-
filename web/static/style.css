@@ -1109,3 +1109,17 @@ body.prototype-mode footer { padding-bottom: 32px; }
 @media (prefers-reduced-motion: reduce) {
   .onboard-card { animation: none !important; }
 }
+
+/* ---------- 一键精剪 ---------- */
+.oneclick-card { border-color: #5a4a2a; }
+.oneclick-lead { margin: 0 0 12px; color: #a8b2c0; font-size: 13px; line-height: 1.7; }
+.oneclick-lead strong { color: var(--gold); font-weight: 600; }
+.oneclick-run { width: 100%; min-height: 48px; margin-top: 10px; font-weight: 700; }
+.oneclick-run:disabled { opacity: .45; }
+.oneclick-result { display: grid; gap: 10px; margin-top: 12px; }
+.oneclick-result video {
+  width: 100%; border-radius: 10px; background: #0b0e13; border: 1px solid var(--line);
+}
+.oneclick-result .primary { text-align: center; text-decoration: none; min-height: 46px; }
+.dz-warn { color: #c9a55a !important; }
+.dz-warn-active { color: #ff9a9a !important; font-weight: 600; }

@@ -58,6 +58,7 @@ function renderVideoList() {
     li.onclick = () => {
       state.videos.splice(idx, 1);
       renderVideoList();
+      if (typeof syncOneClickButton === "function") syncOneClickButton();
     };
     list.appendChild(li);
   });
@@ -78,7 +79,21 @@ function addVideos(files) {
     state.videos = state.videos.slice(0, 8);
     setStatus("一次最多 8 段，已截断");
   }
+  // 线上传输约 1MB/s，过大的文件大概率传到一半断开，提前提醒而不是让用户白等
+  const totalMb = state.videos.reduce((sum, f) => sum + f.size, 0) / 1048576;
+  const hint = $("upload-size-hint");
+  if (hint) {
+    if (totalMb > 200) {
+      hint.textContent =
+        `已选 ${totalMb.toFixed(0)}MB，线上上传较慢容易中断。建议先用手机或剪辑软件压到 200MB 以内。`;
+      hint.classList.add("dz-warn-active");
+    } else {
+      hint.textContent = "线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。";
+      hint.classList.remove("dz-warn-active");
+    }
+  }
   renderVideoList();
+  if (typeof syncOneClickButton === "function") syncOneClickButton();
 }
 
 $("video-input").addEventListener("change", (e) => {
@@ -1628,6 +1643,90 @@ $("onboard-login").addEventListener("click", () => {
   $("login-status").textContent = "未登录";
   $("auth-error").classList.add("hidden");
   loginDialog.showModal();
+});
+
+/* ---------- 一键精剪：参考视频决定风格 ---------- */
+const oneClickInput = $("oneclick-reference");
+const oneClickRun = $("oneclick-run");
+
+function syncOneClickButton() {
+  const hasReference = Boolean(oneClickInput.files?.length);
+  const hasVideos = state.videos.length > 0;
+  oneClickRun.disabled = !hasReference || !hasVideos || state.inFlight;
+}
+
+oneClickInput.addEventListener("change", () => {
+  const file = oneClickInput.files?.[0];
+  $("oneclick-reference-name").textContent = file
+    ? `${file.name} · ${fmtSize(file.size)}`
+    : "未选择";
+  $("oneclick-status").textContent = file
+    ? state.videos.length
+      ? "参考视频已就绪，可以开始。"
+      : "还需要先在上面选好你的录屏。"
+    : "需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。";
+  syncOneClickButton();
+});
+
+$("oneclick-pick").addEventListener("click", () => oneClickInput.click());
+
+oneClickRun.addEventListener("click", async () => {
+  const reference = oneClickInput.files?.[0];
+  if (!reference || !state.videos.length) return;
+  const status = $("oneclick-status");
+  oneClickRun.disabled = true;
+  state.inFlight = true;
+  $("oneclick-result").classList.add("hidden");
+  status.textContent = "正在分析参考风格并剪辑，通常需要 1~3 分钟，请不要关闭页面…";
+  try {
+    const form = new FormData();
+    state.videos.forEach((file) => form.append("videos", file));
+    form.append("reference", reference);
+    form.append("anchor", state.anchor);
+    form.append("kill_pre", $("kill-pre").value || "3");
+    form.append("kill_post", $("kill-post").value || "3");
+    const resp = await fetch("/api/oneclick", {
+      method: "POST",
+      body: form,
+      headers: state.submissionKey ? { "Idempotency-Key": state.submissionKey } : {},
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+
+    const video = $("oneclick-video");
+    video.src = data.video_url;
+    video.load();
+    $("oneclick-download").href = data.download_url;
+
+    const stats = $("oneclick-stats");
+    stats.textContent = "";
+    const rows = [
+      ["成片时长", `${Number(data.duration_sec).toFixed(1)} 秒`],
+      ["片段数", `${data.clip_count} 段`],
+      ["参考节奏", `${Number(data.reference.bpm).toFixed(0)} BPM`],
+      ["套用调色", data.reference.look || "原片"],
+      ["套用转场", data.applied_transition === "none" ? "硬切" : data.applied_transition],
+    ];
+    rows.forEach(([label, value]) => {
+      const wrap = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      wrap.append(dt, dd);
+      stats.appendChild(wrap);
+    });
+
+    $("oneclick-result").classList.remove("hidden");
+    const notes = (data.notes || []).filter((line) => !line.includes("无法识别"));
+    status.textContent = notes.length ? notes.join(" ") : "完成，可预览或下载。";
+  } catch (err) {
+    status.textContent = `一键精剪失败：${err.message}`;
+  } finally {
+    state.inFlight = false;
+    oneClickRun.disabled = false;
+    syncOneClickButton();
+  }
 });
 
 /* 初始化 */

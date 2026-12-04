@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -346,12 +347,18 @@ def cmd_web(args) -> int:
         return 2
 
     host = args.host
+    port = args.port
+    # 云端部署会注入 PORT；此时必须监听 0.0.0.0，否则反向代理进不来。
+    env_port = os.environ.get("PORT", "").strip()
+    if env_port.isdigit():
+        port = int(env_port)
+        host = "0.0.0.0"
     # 0.0.0.0 时浏览器不能访问 0.0.0.0，要换成局域网 IP 才能给手机用
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    url = f"http://{display_host}:{args.port}"
+    url = f"http://{display_host}:{port}"
     app = create_app(Path(args.data_dir) if args.data_dir else None)
 
-    if not args.no_browser:
+    if not args.no_browser and not env_port:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
     print()
@@ -359,12 +366,12 @@ def cmd_web(args) -> int:
     print(f"  地址：{url}")
     if host in ("0.0.0.0", "::"):
         for ip in _lan_ips():
-            print(f"  手机访问：http://{ip}:{args.port}（需同一 WiFi）")
+            print(f"  手机访问：http://{ip}:{port}（需同一 WiFi）")
     print(f"  数据：{args.data_dir or (Path(__file__).resolve().parents[2] / 'web_runs')}")
     print("  停止：Ctrl+C")
     print()
     try:
-        uvicorn.run(app, host=host, port=args.port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning")
     except OSError as exc:
         print(f"端口 {args.port} 启动失败：{exc}\n换个端口试试：--port 8010", file=sys.stderr)
         return 2
@@ -1099,7 +1106,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    ensure_ffmpeg()
+    # 云端沙箱可能没有 FFmpeg：此时仍然要把 Web 界面起起来，
+    # 让用户能看引导、登录、浏览预设；只有真正提交剪辑时才会报错。
+    if getattr(args, "func", None) is cmd_web:
+        try:
+            ensure_ffmpeg()
+        except ProbeError as exc:
+            print(f"警告：{exc}\n剪辑与导出功能将不可用，其余界面正常。", file=sys.stderr)
+    else:
+        ensure_ffmpeg()
     started = time.perf_counter()
     try:
         code = args.func(args)

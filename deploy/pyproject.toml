@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kingclip"
+version = "0.1.0"
+description = "KingClip 高光识别引擎：王者荣耀录屏击杀播报 OCR 识别"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24,<3.0",
+    "opencv-python-headless>=4.5.1.48",
+    "rapidocr>=3.10,<4",
+    "onnxruntime>=1.18",
+    "pillow>=10",
+    "pyyaml>=6",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.7", "httpx>=0.27"]
+web = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+kingclip = "kingclip.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI 依赖注入必须把 File(...) 写在默认参数里，B008 对它是误报
+"web/app.py" = ["B008"]
+# 同理：api_v1 的 File(...) 也是 FastAPI 依赖注入写法
+"web/api_v1.py" = ["B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: 需要真实视频或较长时间运行的测试",
+]

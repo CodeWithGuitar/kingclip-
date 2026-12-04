@@ -1,0 +1,31 @@
+# ROI 配置（归一化坐标 0~1，与分辨率解耦）
+#
+# 校准依据（2026-11-29，真实 1080p 素材视觉核对）：
+#   击杀播报条（含装饰边框）实际占据 y≈0.19~0.31、x≈0.36~0.64。
+#   早期估计的 y 0.09~0.27 把底部约 15% 切掉，导致"二连击破"被读成"连击破"
+#   （首字被截断），只能靠模糊匹配 0.75 擦线命中。
+#
+# 换机型 / 游戏大版本更新后必须重新校准：
+#   kingclip roi-preview <video> --at <播报出现秒数>
+#   打开 *_full.jpg 看黄框是否完整包住播报文字。
+
+version: 1
+
+profiles:
+  - name: default_16x9
+    description: "16:9 横屏（1080p/720p），中上部播报区（真实素材校准）"
+    aspect: [16, 9]
+    aspect_tolerance: 0.08
+    roi: {x: 0.28, y: 0.16, w: 0.44, h: 0.17}
+
+  - name: phone_20x9
+    description: "20:9 全面屏机型，HUD 纵向被压缩，播报区略下移"
+    aspect: [20, 9]
+    aspect_tolerance: 0.10
+    roi: {x: 0.26, y: 0.10, w: 0.48, h: 0.17}
+
+  - name: letterboxed_16x9
+    description: "16:9 游戏画面被上下加黑边放进更高画幅时的兜底"
+    aspect: [16, 9]
+    aspect_tolerance: 0.30
+    roi: {x: 0.28, y: 0.14, w: 0.44, h: 0.18}

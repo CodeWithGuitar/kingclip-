@@ -103,6 +103,90 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
         return user.id if user is not None else ""
 
+    @app.post("/api/oneclick")
+    async def one_click(
+        request: Request,
+        videos: list[UploadFile] = File(...),
+        reference: UploadFile = File(...),
+        anchor: str = Form("kills"),
+        kill_pre: float = Form(3.0),
+        kill_post: float = Form(3.0),
+        idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+    ) -> JSONResponse:
+        """一键精剪：原始素材 + 参考视频 → 照着参考风格剪好的成片。
+
+        与 /api/jobs 的区别：jobs 只做粗剪；这里会额外分析参考视频的
+        节奏、调色与转场，并套用到成片上。
+        """
+        from kingclip.oneclick import OneClickError, one_click_refine
+
+        if auth.resolve_session(request.cookies.get(SESSION_COOKIE)) is None:
+            raise HTTPException(401, "请先登录后再使用一键精剪")
+        if len(videos) > MAX_VIDEOS:
+            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
+        if anchor not in ANCHORS:
+            raise HTTPException(400, f"未知的识别方式: {anchor}")
+        if kill_pre < 0 or kill_post < 0 or kill_pre + kill_post <= 0:
+            raise HTTPException(400, "左右时长必须大于 0")
+
+        batch = upload_dir / uuid.uuid4().hex[:12]
+        batch.mkdir(parents=True, exist_ok=True)
+        try:
+            video_paths = [await _save_upload(v, batch, VIDEO_SUFFIXES) for v in videos]
+            reference_path = await _save_upload(reference, batch, VIDEO_SUFFIXES)
+            out_dir = output_dir / f"oneclick_{uuid.uuid4().hex[:12]}"
+            result = one_click_refine(
+                video_paths,
+                reference_path,
+                out_dir,
+                anchor=anchor,
+                kill_pre=kill_pre,
+                kill_post=kill_post,
+            )
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "output": result.output.name,
+                    "download_url": f"/api/oneclick/download?dir={out_dir.name}",
+                    "video_url": f"/api/oneclick/download?dir={out_dir.name}&inline=1",
+                    "duration_sec": round(result.duration, 2),
+                    "clip_count": result.clip_count,
+                    "reference": result.reference_summary,
+                    "applied_look": result.applied_look,
+                    "applied_transition": result.applied_transition,
+                    "notes": result.notes,
+                },
+                status_code=200,
+            )
+        except OneClickError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 兜底成可读错误
+            raise HTTPException(500, f"一键精剪失败: {exc}") from exc
+
+    @app.get("/api/oneclick/download")
+    def one_click_download(dir: str, inline: int = 0) -> FileResponse:
+        """取一键精剪的成片。dir 只能是 output_dir 下的一级目录名。"""
+        if not dir or "/" in dir or "\\" in dir or ".." in dir:
+            raise HTTPException(400, "参数不合法")
+        target_dir = (output_dir / dir).resolve()
+        try:
+            target_dir.relative_to(output_dir.resolve())
+        except ValueError as exc:
+            raise HTTPException(400, "参数不合法") from exc
+        # 优先给混音版，其次纯画面版
+        for name in ("oneclick_mixed.mp4", "oneclick_final.mp4"):
+            candidate = target_dir / name
+            if candidate.is_file():
+                return FileResponse(
+                    candidate,
+                    media_type="video/mp4",
+                    filename=f"kingclip_oneclick_{dir[-6:]}.mp4",
+                    content_disposition_type="inline" if inline else "attachment",
+                )
+        raise HTTPException(404, "成片不存在或已被清理")
+
     @app.get("/api/health")
     def health() -> dict:
         return {"ok": True, "service": "kingclip-demo"}
