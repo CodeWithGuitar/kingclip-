@@ -132,7 +132,9 @@ def parse_kill_count(text: str) -> int | None:
     if not text:
         return None
     cleaned = re.sub(r"\s+", "", text)
-    match = re.search(r"\d{1,2}", cleaned)
+    # In this digits-only HUD crop, OCR commonly mistakes the zero glyph for O.
+    normalized = cleaned.translate(str.maketrans({"O": "0", "o": "0"}))
+    match = re.search(r"\d{1,2}", normalized)
     return int(match.group()) if match else None
 
 
@@ -228,14 +230,17 @@ def scan_kill_counter(
 
     moments = diff_counts(list(readings()))
     if frames and reads / frames < min_read_ratio:
+        rect_detail = ", ".join(f"{value:.4f}" for value in (box.x, box.y, box.w, box.h))
         raise KillCounterError(
-            f"击杀计数读取率只有 {reads / frames:.0%}（{reads}/{frames}），"
-            "可能不是该 HUD 布局，或计数被面板遮挡。用 --rect 手动指定。"
+            f"个人击杀计数 OCR 读取率只有 {reads / frames:.0%}（{reads}/{frames} 帧）。"
+            f"扫描框是右上角小剑旁的个人计数区域（归一化 ROI x,y,w,h={rect_detail}）；"
+            "这表示该框中的数字未能可靠读出，不是视频格式错误。"
+            "请核对录屏中的 HUD 位置、画面比例和数字清晰度。"
         )
     if not moments:
         raise KillCounterError(
-            f"从头到尾击杀数没有变化（读取率 {reads}/{frames}），"
-            "这段素材可能没有击杀。"
+            f"已能读取个人击杀计数，但扫描期间未检测到计数变化（读取率 {reads}/{frames} 帧）；"
+            "没有可用的击杀时刻。请确认计数在这段录屏中确实增长。"
         )
     return KillCounterScan(rect=box, moments=moments, frames=frames, reads=reads)
 

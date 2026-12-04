@@ -272,7 +272,14 @@ def extract_audio_wav(video: str | Path, out_wav: Path) -> Path:
         str(out_wav.resolve()),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+        )
     except FileNotFoundError as exc:
         raise StyleError("未找到 ffmpeg，无法提取音轨") from exc
     if proc.returncode != 0:

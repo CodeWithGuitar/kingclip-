@@ -3,6 +3,10 @@
 ## 2026-12-04
 
 - **Web:** Keep only personal kill counter (`kills`) and kill-announcement (`broadcast`) as selectable recognition methods. Both are presented as general choices for personal landscape recordings; team-score (`score`) submissions are rejected by the API.
+- **Kills OCR:** Normalize OCR `O`/`o` to zero in the digits-only personal-counter crop; clarify the distinction between unreadable digits and a readable counter that never changes.
+- **Web diagnostics:** Replace the generic format/HUD failure hint with mode-specific guidance and report the exact personal-counter ROI in OCR read failures.
+- **Windows media probing:** Pass slash-normalized paths to ffprobe so its JSON filename is valid, and decode FFmpeg/FFprobe text output as UTF-8 with replacement for malformed diagnostic bytes.
+- Version the Web script URL so browsers do not keep the previous error-display logic after a page refresh.
 - The standalone CLI score-scanning commands remain separate legacy tooling and are not exposed by the Web workflow.
 - See `docs/IMPLEMENTATION_REPORT.md` for validation results and limitations.
 

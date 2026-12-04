@@ -66,3 +66,22 @@
 **Not validated:** No real gameplay video or physical phone was used to assess recognition accuracy or playback compatibility. The standalone CLI score tool was not changed.
 
 **Rollback:** Revert the focused Web recognition-options commit; keep the P0, P1, and P2 checkpoints unchanged.
+
+## Personal counter OCR failure diagnosis (2026-12-04)
+
+**Root-cause findings:** The Web upload path accepts the video and dispatches `anchor=kills` to `scan_kill_counter`; no Web mode/endpoint mismatch was found. The counter ROI is the normalized digit box immediately right of the sword icon (`x=1448..1486`, `y=128..170` on 1920×1080), not the top-center team score. OCR crops this box, enlarges it, then parses a one- or two-digit value. The parser accepted `0` but not the common OCR confusion `O`/`o`, which could make a visible zero count as unreadable. Separately, a generic static tip under the error card appeared for every failure and could be mistaken for the actual error.
+
+The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4 uploaded as both the gameplay video and reference video. The actual body was `{"detail":"参考视频无法解析: ffprobe 输出无法解析"}`. Direct probing raised `ProbeError` caused by `JSONDecodeError: Invalid \\escape`: FFprobe JSON included the Windows input path with backslashes, which are invalid JSON escapes in that output. In this path, `extract_audio()` probes the reference synchronously and converts the error into HTTP 400. A normal gameplay-only upload returns HTTP 202 and probes asynchronously, so a later scan failure appears in task status rather than the POST response; without the user's exact request and media, the 400 reproduction cannot be assumed to be their precise request. The reported GBK `_readerthread` `UnicodeDecodeError` was not the propagated exception in this reproduction: `subprocess.run(text=True)` returned decoded text and the application then failed parsing JSON. It is still unsafe to rely on the Windows locale for UTF-8 FFmpeg output.
+
+**Changes:** Pass slash-normalized absolute input paths to ffprobe, preserving valid JSON on Windows; use explicit UTF-8 decoding with `errors="replace"` for FFmpeg/FFprobe text output across media subprocess calls. Normalize `O`/`o` to `0` only in the digits-only personal-counter OCR result. Keep the existing ROI, sampling cadence, multi-count uncertainty intervals, jump handling, and user-configurable clip windows unchanged. Low OCR read rates now identify the personal-counter OCR path and report the normalized ROI; readable-but-unchanged counters report that no kill timestamp was found, distinct from unreadable digits. The error card no longer shows the generic format/HUD hint and gives mode-specific guidance. Version the script URL to invalidate stale cached error-display JavaScript.
+
+**Validation:**
+- `.\.venv\Scripts\python.exe -m pytest tests\unit\test_probe.py tests\unit\test_kill_counter.py tests\integration\test_web_api.py --basetemp C:\Temp\kingclip-utf8-tests -q` — 38 passed, including probing a video under a non-ASCII Windows path and the Web upload flow with a localized work root.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-final-verified -q` — full suite passed (428 tests collected).
+- `.\.venv\Scripts\ruff.exe check src tests web` and `git diff --check` — passed.
+- After the fix, a live upload to the refreshed 8018 service using a valid synthetic MP4 as both gameplay and reference material returned HTTP 202; processing reached the kills OCR stage and correctly reported 0/40 readable frames for the synthetic no-HUD image. The service remained healthy (HTTP 200 and `/api/health` OK).
+- Regressions cover `O`/`o` zero parsing, the exact sword-adjacent ROI bounds, zero-to-one detection, readable zero with no increment, displayed mode choices, and preservation of OCR failures in task status.
+
+**Not validated:** No user gameplay source was available in the worktree, so OCR accuracy for that exact recording and the highlighted HUD could not be inspected. Synthetic and mocked tests do not establish recognition accuracy on real gameplay.
+
+**Rollback:** Revert this focused OCR-diagnostics commit; the preceding Web modes update and P0/P1/P2 checkpoints remain separate.

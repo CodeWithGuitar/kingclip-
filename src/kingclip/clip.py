@@ -233,7 +233,15 @@ def plan_clips(
 
 def _run(cmd: list[str], cwd: Path | None = None) -> None:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=cwd)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=1800,
+            cwd=cwd,
+        )
     except FileNotFoundError as exc:
         raise ClipError("未找到 ffmpeg，请确认已安装并在 PATH 中") from exc
     except subprocess.TimeoutExpired as exc:
@@ -392,7 +400,9 @@ def _audio_duration(path: Path) -> float:
         "ffprobe", "-v", "error", "-select_streams", "a:0",
         "-show_entries", "stream=duration", "-of", "csv=p=0", str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120
+    )
     raw = (proc.stdout or "").strip().splitlines()
     for line in raw:
         try:

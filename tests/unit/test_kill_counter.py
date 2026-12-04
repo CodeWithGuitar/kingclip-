@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from kingclip.kill_counter import (
+    DEFAULT_KILL_RECT,
     KillCounterError,
     KillCounterScan,
     KillMoment,
@@ -19,11 +20,24 @@ from kingclip.kill_counter import (
 
 def test_parse_kill_count():
     assert parse_kill_count("0") == 0
+    assert parse_kill_count("O") == 0
+    assert parse_kill_count("o") == 0
+    assert parse_kill_count("1O") == 10
     assert parse_kill_count(" 7 ") == 7
     assert parse_kill_count("12") == 12
     assert parse_kill_count("") is None
     assert parse_kill_count(None) is None
     assert parse_kill_count("X") is None
+
+
+def test_default_kill_rect_targets_the_personal_counter_digit():
+    rect = KillRect(*DEFAULT_KILL_RECT)
+    assert (
+        int(1920 * rect.x),
+        int(1080 * rect.y),
+        int(1920 * (rect.x + rect.w)),
+        int(1080 * (rect.y + rect.h)),
+    ) == (1448, 128, 1486, 170)
 
 
 def test_diff_counts_empty():
@@ -164,7 +178,56 @@ def test_scan_low_read_ratio_raises(monkeypatch):
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
     monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(i / 2) for i in range(10)]))
     monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: None)
-    with pytest.raises(KillCounterError, match="读取率"):
+    with pytest.raises(KillCounterError, match="个人击杀计数 OCR 读取率") as exc:
         scan_kill_counter(__import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
             path="x.mp4", width=1920, height=1080, duration_sec=5.0, fps=30.0,
             codec="h264", pix_fmt="yuv420p"))
+    assert "不是视频格式错误" in str(exc.value)
+    assert "x,y,w,h=" in str(exc.value)
+
+
+def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
+    from kingclip import kill_counter as kc
+
+    class _F:
+        def __init__(self, ts):
+            self.timestamp = ts
+            self.image = __import__("numpy").zeros((10, 10, 3), dtype="uint8")
+
+    class _E:
+        def warmup(self):
+            pass
+
+    values = iter([0, 1])
+    monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
+    monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(0.0), _F(0.5)]))
+    monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: next(values))
+    meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
+        path="x.mp4", width=1920, height=1080, duration_sec=1.0, fps=30.0,
+        codec="h264", pix_fmt="yuv420p",
+    )
+    scan = scan_kill_counter(meta)
+    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.5, 1)]
+
+
+def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
+    from kingclip import kill_counter as kc
+
+    class _F:
+        def __init__(self, ts):
+            self.timestamp = ts
+            self.image = __import__("numpy").zeros((10, 10, 3), dtype="uint8")
+
+    class _E:
+        def warmup(self):
+            pass
+
+    monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
+    monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(0.0), _F(0.5)]))
+    monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: 0)
+    meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
+        path="x.mp4", width=1920, height=1080, duration_sec=1.0, fps=30.0,
+        codec="h264", pix_fmt="yuv420p",
+    )
+    with pytest.raises(KillCounterError, match="已能读取个人击杀计数"):
+        scan_kill_counter(meta)

@@ -298,7 +298,7 @@ class JobManager:
         work_dir = job.work_dir
         assert work_dir is not None
 
-        # 1) 找锚点：三种方式统一产出「每个视频 → 一组 ClipPlan」
+        # 1) 找锚点：两种方式统一产出「每个视频 → 一组 ClipPlan」
         self._update(job, status="running", stage="analyzing", progress=3.0,
                      message=f"共 {len(video_paths)} 段视频 · "
                              f"{ANCHOR_LABELS.get(job.anchor, job.anchor)}")

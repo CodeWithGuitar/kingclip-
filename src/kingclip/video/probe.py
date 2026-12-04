@@ -115,10 +115,17 @@ def probe(path: str | Path) -> VideoMeta:
         "json",
         "-show_format",
         "-show_streams",
-        str(video),
+        video.resolve().as_posix(),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
     except FileNotFoundError as exc:
         raise ProbeError("未找到 ffprobe，请先安装 FFmpeg 并加入 PATH") from exc
     except subprocess.TimeoutExpired as exc:

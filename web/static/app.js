@@ -348,6 +348,9 @@ resultVideo.addEventListener("error", () => {
 function showError(message) {
   $("step-error").classList.remove("hidden");
   $("error-text").textContent = message;
+  $("error-hint").textContent = state.anchor === "kills"
+    ? "个人击杀计数模式只读取右上角小剑旁的个人数值变化，不读取顶部双方比分；上方错误详情会说明 OCR 是否读到数字。"
+    : "击杀播报模式读取画面中的播报文字；上方错误详情显示本次任务的实际失败原因。";
   $("step-progress").classList.add("hidden");
 }
 

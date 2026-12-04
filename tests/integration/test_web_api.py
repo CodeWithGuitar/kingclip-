@@ -47,6 +47,13 @@ def test_index_page_served(client):
     resp = client.get("/")
     assert resp.status_code == 200
     assert "KingClip" in resp.text
+    assert 'value="kills"' in resp.text
+    assert 'value="broadcast"' in resp.text
+    assert 'value="score"' not in resp.text
+    assert "观战用这个" not in resp.text
+    assert "自己打的录屏用这个" not in resp.text
+    assert "error-hint" in resp.text
+    assert 'src="/app.js?v=20261204"' in resp.text
 
 
 def test_unknown_job_returns_404(client):
@@ -228,3 +235,58 @@ def test_kills_anchor_uses_fixed_span_around_each_kill(client, synth_video, monk
     assert clip["output_start"] == 0.0
     assert clip["output_end"] == pytest.approx(clip["end"] - clip["start"], abs=0.05)
     assert final["duration_sec"] == pytest.approx(clip["output_end"], abs=0.6)
+
+
+def test_kills_ocr_failure_is_reported_as_task_diagnostic(client, synth_video, monkeypatch):
+    from kingclip.kill_counter import KillCounterError
+
+    message = (
+        "个人击杀计数 OCR 读取率只有 0%（0/40 帧）。"
+        "扫描框是右上角小剑旁的个人计数区域。"
+    )
+
+    def fail_scan(meta, **kwargs):
+        raise KillCounterError(message)
+
+    monkeypatch.setattr("kingclip.kill_counter.scan_kill_counter", fail_scan)
+    video, _truth = synth_video
+    with video.open("rb") as fh:
+        resp = client.post(
+            "/api/jobs",
+            files={"videos": (video.name, fh, "video/mp4")},
+            data={"anchor": "kills"},
+        )
+    assert resp.status_code == 202
+    failed = wait_done(client, resp.json()["id"])
+    assert failed["status"] == "failed"
+    assert failed["error"] == message
+    assert "不支持的文件类型" not in failed["error"]
+
+
+def test_reference_upload_in_unicode_work_root_is_accepted(synth_video, tmp_path, monkeypatch):
+    from kingclip.kill_counter import KillCounterError
+
+    app = create_app(tmp_path / "KingClip测试")
+
+    def fail_scan(meta, **kwargs):
+        raise KillCounterError("识别路径已到达个人击杀 OCR")
+
+    monkeypatch.setattr("kingclip.kill_counter.scan_kill_counter", fail_scan)
+    try:
+        with TestClient(app) as localized_client:
+            video, _truth = synth_video
+            with video.open("rb") as source, video.open("rb") as reference:
+                response = localized_client.post(
+                    "/api/jobs",
+                    files={
+                        "videos": (video.name, source, "video/mp4"),
+                        "bgm_video": (video.name, reference, "video/mp4"),
+                    },
+                    data={"anchor": "kills"},
+                )
+            assert response.status_code == 202, response.text
+            failed = wait_done(localized_client, response.json()["id"])
+            assert failed["status"] == "failed"
+            assert failed["error"] == "识别路径已到达个人击杀 OCR"
+    finally:
+        app.state.manager.shutdown()

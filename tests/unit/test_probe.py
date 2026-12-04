@@ -24,6 +24,17 @@ def test_probe_reads_metadata(synth_video):
     assert meta.display_size == (1280, 720)
 
 
+def test_probe_reads_metadata_from_unicode_windows_path(synth_video, tmp_path):
+    video, _truth = synth_video
+    localized = tmp_path / "KingClip测试" / "用户录屏.mp4"
+    localized.parent.mkdir()
+    localized.write_bytes(video.read_bytes())
+
+    meta = probe(localized)
+    assert meta.codec == "h264"
+    assert meta.has_audio is True
+
+
 def test_probe_missing_file(tmp_path):
     with pytest.raises(ProbeError):
         probe(tmp_path / "nope.mp4")
