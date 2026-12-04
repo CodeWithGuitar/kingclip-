@@ -175,3 +175,55 @@ def test_report_serialization():
     assert data["events"] == 1
     assert data["ready_for_baseline"] is False
     assert "targets" in data
+
+
+def test_explicit_negative_video_counts_as_classified_sample():
+    report = audit(
+        [sample("positive.mp4"), sample("silent.mp4")],
+        [gt("positive.mp4", 1, 2)],
+        negative_videos=["silent.mp4"],
+    )
+    assert report.annotated_videos == {"positive.mp4", "silent.mp4"}
+    assert report.negative_videos == {"silent.mp4"}
+    assert not any(issue.video == "silent.mp4" for issue in report.warnings)
+
+
+def test_negative_video_missing_from_sample_dir_is_error():
+    report = audit(
+        [sample("positive.mp4")],
+        [gt("positive.mp4", 1, 2)],
+        negative_videos=["ghost.mp4"],
+    )
+    assert any(issue.level == "error" and issue.video == "ghost.mp4" for issue in report.issues)
+
+
+def test_video_cannot_be_positive_and_negative():
+    report = audit(
+        [sample("same.mp4")],
+        [gt("same.mp4", 1, 2)],
+        negative_videos=["same.mp4"],
+    )
+    assert any(issue.level == "error" and "不能同时" in issue.message for issue in report.issues)
+
+
+def test_ready_requires_every_sample_to_be_classified():
+    samples = [sample(f"v{i}.mp4", width=1920 if i % 2 else 1280) for i in range(10)]
+    rows = [gt(f"v{i}.mp4", 1, 2) for i in range(10) for _ in range(5)]
+    rows = rows[:-5]
+    report = audit(samples, rows, min_videos=10, min_events=45)
+    assert report.ready() is False
+    assert any(issue.video == "v9.mp4" for issue in report.warnings)
+
+
+def test_skeleton_does_not_include_confirmed_negative_videos(tmp_path):
+    out = tmp_path / "skeleton.csv"
+    count = write_skeleton(
+        out,
+        [sample("positive.mp4"), sample("silent.mp4"), sample("todo.mp4")],
+        [gt("positive.mp4", 1, 2)],
+        negative_videos=["silent.mp4"],
+    )
+    assert count == 1
+    text = out.read_text(encoding="utf-8-sig")
+    assert "todo.mp4" in text
+    assert "silent.mp4" not in text
