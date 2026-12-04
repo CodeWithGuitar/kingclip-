@@ -388,19 +388,19 @@ def _load_predictions(
     if path is not None:
         data = json.loads(path.read_text(encoding="utf-8"))
         return [
-                Event(
-                    timestamp=float(e["timestamp"]),
-                    event_type=e["event_type"],
-                    label=e.get("label", e["event_type"]),
-                    tier=int(e.get("tier", 0)),
-                    confidence=float(e.get("confidence", 0.0)),
-                    raw_text=e.get("raw_text", ""),
-                    frame_index=int(e.get("frame_index", 0)),
-                    end_timestamp=float(e.get("end_timestamp", e["timestamp"])),
-                    screenshot_path=e.get("screenshot_path"),
-                )
-                for e in data.get("events", [])
-            ]
+            Event(
+                timestamp=float(e["timestamp"]),
+                event_type=e["event_type"],
+                label=e.get("label", e["event_type"]),
+                tier=int(e.get("tier", 0)),
+                confidence=float(e.get("confidence", 0.0)),
+                raw_text=e.get("raw_text", ""),
+                frame_index=int(e.get("frame_index", 0)),
+                end_timestamp=float(e.get("end_timestamp", e["timestamp"])),
+                screenshot_path=e.get("screenshot_path"),
+            )
+            for e in data.get("events", [])
+        ]
     return []
 
 
