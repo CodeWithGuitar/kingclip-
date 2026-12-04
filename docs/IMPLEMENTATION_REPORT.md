@@ -158,3 +158,29 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** No user gameplay source or physical phone was available; the browser fixture was explicitly prototype data, and no real footage accuracy or playback compatibility is claimed. The generated rough-cut preview remains an immutable snapshot; page-local changes are not persisted or re-rendered. The local demo retains uploaded source files with its job data and does not yet enforce a 30-day expiry.
 
 **Rollback:** Revert this focused original-source editor checkpoint; retain the previous fine-trim interaction and result-launched editor flow.
+
+## 账号、滤镜转场、精剪渲染与 15 天留存（2026-12-04）
+
+**Scope:** 接通真实账号体系；把精剪从「页面草稿」升级为可真实导出（滤镜与转场写入成片）；将成片留存改为 15 天；下线仅含示例数据的「项目 · 素材」页。
+
+**Changes:**
+
+- **账号**：新增 `web/db.py`（SQLite，9 张表，WAL，外键，幂等建表 + 自动补列）、`web/auth.py`（scrypt 密码哈希、会话、OAuth state/PKCE 单次性）、`web/api_v1.py`（auth/me/projects/jobs/presets/render）。登录弹窗接真实接口；微信/QQ 未配置凭据时禁用并如实标注。
+- **滤镜/转场**：新增 `src/kingclip/looks.py`，22 个滤镜 + 21 个转场。每个滤镜带 FFmpeg 链与 CSS 近似；`cut_segment()` 新增 `look` 参数，在规格归一之前套用滤镜。
+- **精剪渲染**：新增 `src/kingclip/timeline.py`。单片段直接搬运；全硬切走 concat + stream copy；含转场走 `xfade` 链并统一 fps/像素格式。新增 `POST /api/v1/jobs/{job_id}/render`，带素材归属与参数白名单校验。
+- **留存**：`RETENTION_DAYS` 由 30 改为 15；`web/retention.py` 后台线程按 `expires_at` 真删文件与记录，写 JSONL 审计日志，删除前强制校验路径在工作区内。
+- **信息架构**：删除「项目 · 素材」整块界面、导航与相关 CSS/JS。
+- **窄屏**：顶栏 `.badge` 由 `flex: none` 改为可收缩，修复 430px 横向溢出。
+
+**Validation:**
+
+- `pytest --basetemp C:/Temp/kc-auth-full` — **569 passed**。
+- `ruff check src tests web` — All checks passed；`git diff --check` — clean。
+- 逐个滤镜（22）与转场（21）用 FFmpeg 实际执行验证，全部 returncode 0（见 `tests/unit/test_looks.py`）。
+- 抽帧目视确认：`noir` 输出为灰度，`film` 有压暗与颗粒，两段不同滤镜的成片文件体积不同；带 `circlecrop` 转场的两段 2s 片段渲染为 3.5s（扣除 0.5s 转场），符合预期。
+- 真实 HTTP 验证：注册 → `/api/v1/me` 返回用户 → 登出 → 再次 `/me` 返回 401。
+- 无头 Edge 在固定 430px iframe 下截图：顶栏、卡片、最近任务列表均无横向溢出；登录与注册弹窗字段、按钮、未配置提示均正确渲染。
+
+**Not validated:** 微信/QQ OAuth 未接真实凭据，只验证了「未配置时如实拒绝」；未在真机（物理手机）验证；精剪渲染未在长素材（>10 分钟）上测性能；Vibe Pay 支付未接入。
+
+**Rollback:** 回滚本轮提交即可；`looks.py`/`timeline.py`/`db.py`/`auth.py`/`api_v1.py` 为新增文件，删除后旧流程仍可独立运行（`cut_segment` 的 `look` 参数默认空串）。

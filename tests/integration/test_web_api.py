@@ -53,8 +53,15 @@ def test_index_page_served(client):
     assert "观战用这个" not in resp.text
     assert "自己打的录屏用这个" not in resp.text
     assert "error-hint" in resp.text
-    assert 'src="/app.js?v=roughcut-editor-6"' in resp.text
-    assert "library-view" in resp.text
+    # 资源版本号会随前端发布递增，这里只断言"带版本参数"，不锁死具体值
+    assert 'src="/app.js?v=' in resp.text
+    assert 'href="/style.css?v=' in resp.text
+    # 历史任务区：刷新后能找回之前成片的入口
+    assert 'id="step-history"' in resp.text
+    assert 'id="history-list"' in resp.text
+    # 「项目 · 素材」已下线：最近任务已覆盖成片查看
+    assert "library-view" not in resp.text
+    assert "项目 · 素材" not in resp.text
     assert "editor-view" in resp.text
     assert 'data-view="editor-view"' not in resp.text
     assert "手机编辑器" not in resp.text
@@ -76,17 +83,20 @@ def test_index_page_served(client):
     assert 'id="roughcut-output-view"' in resp.text
     assert 'id="roughcut-video"' in resp.text
     assert 'id="roughcut-clip-list"' in resp.text
-    assert "30 天" in resp.text
-    assert "示例数据" in resp.text
-    assert "OAuth 待 Workbuddy 接入" in resp.text
+    assert "保留 15 天" in resp.text
+    # 登录弹窗已接真实后端：有表单字段与状态位，不再是纯演示文案
+    assert 'id="auth-form"' in resp.text
+    assert 'id="auth-username"' in resp.text
+    assert 'id="auth-password"' in resp.text
+    assert 'id="auth-tab-register"' in resp.text
+    assert 'id="account-dialog"' in resp.text
     assert "导出成片" in resp.text
-    assert 'href="/style.css?v=roughcut-editor-6"' in resp.text
+    assert 'href="/style.css?v=' in resp.text
 
 
 def test_result_launched_editor_script_is_served(client):
-    response = client.get("/app.js?v=roughcut-editor-6")
+    response = client.get("/app.js")
     assert response.status_code == 200
-    assert "selectWorkspaceView" in response.text
     assert "enterFineEditor" in response.text
     assert "function hasEditableClips(job)" in response.text
     assert 'job.status === "done" && job.has_output' in response.text
@@ -114,7 +124,7 @@ def test_result_launched_editor_script_is_served(client):
 
 
 def test_roughcut_editor_styles_include_mobile_timeline_controls(client):
-    response = client.get("/style.css?v=roughcut-editor-6")
+    response = client.get("/style.css")
     assert response.status_code == 200
     assert "appearance: none" in response.text
     assert "min-height: 44px" in response.text

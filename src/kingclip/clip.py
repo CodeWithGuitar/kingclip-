@@ -19,6 +19,7 @@ from pathlib import Path
 from kingclip.config import ClipConfig
 from kingclip.conform import VideoSpec, fit_filter
 from kingclip.detect.dedupe import Event
+from kingclip.looks import look_filters
 from kingclip.subtitle import build_ass, event_title_entries
 from kingclip.video.probe import VideoMeta, probe
 
@@ -273,6 +274,7 @@ def cut_segment(
     size: tuple[int, int] | None = None,
     target: VideoSpec | None = None,
     speed: float = 1.0,
+    look: str = "",
 ) -> Path:
     """裁剪单个片段。重新编码以保证切点精确、且各片段参数一致（便于无损拼接）。
 
@@ -283,6 +285,9 @@ def cut_segment(
     speed>1 时做慢动作：输入端只取 `duration/speed` 秒画面，再用 setpts 拉长到
     `duration` 秒输出，**成片时长不变**（音频用 atempo 同步放慢）。
     atempo 合法范围是 0.5~2.0，所以倍率上限夹在 2.0。
+
+    look 是滤镜预设 id（见 kingclip.looks）。放在规格归一之前执行，
+    这样滤镜作用在原始构图上，缩放不会把颗粒和色散糊掉。
     """
     out_path = out_path.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -293,6 +298,10 @@ def cut_segment(
     work_dir: Path | None = None
     if speed > 1.0:
         filters.append(f"setpts={speed:.3f}*PTS")
+
+    look_chain = look_filters(look)
+    if look_chain:
+        filters.append(look_chain)
 
     final_size = size
     if target is not None:

@@ -406,32 +406,183 @@ function showDemoToast(message) {
   toastTimer = setTimeout(() => toast.classList.add("hidden"), 3200);
 }
 
-function selectWorkspaceView(viewId) {
-  const validViews = new Set(["auto-view", "library-view"]);
-  const nextView = validViews.has(viewId) ? viewId : "auto-view";
-  document.querySelectorAll(".workspace-view").forEach((view) => {
-    view.classList.toggle("hidden", view.id !== nextView);
-  });
-  document.querySelectorAll(".workspace-tab").forEach((tab) => {
-    const active = tab.dataset.view === nextView;
-    tab.classList.toggle("active", active);
-    tab.setAttribute("aria-current", active ? "page" : "false");
-  });
-  document.body.classList.toggle("prototype-mode", nextView !== "auto-view");
-  document.body.classList.remove("editing-mode");
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
-
-document.querySelectorAll("[data-view]").forEach((button) => {
-  button.addEventListener("click", () => selectWorkspaceView(button.dataset.view));
-});
+/* ---------- 账号：真实的注册 / 登录 / 登出 ---------- */
+state.authMode = "login";
+state.user = null;
 
 const loginDialog = $("login-dialog");
-$("login-open").addEventListener("click", () => loginDialog.showModal());
+const accountDialog = $("account-dialog");
+
+function setAuthMode(mode) {
+  state.authMode = mode === "register" ? "register" : "login";
+  const isRegister = state.authMode === "register";
+  $("auth-title").textContent = isRegister ? "注册 KingClip" : "登录 KingClip";
+  $("auth-submit").textContent = isRegister ? "注册并登录" : "登录";
+  $("auth-badge").textContent = isRegister ? "新账号" : "账号";
+  $("auth-tab-login").classList.toggle("active", !isRegister);
+  $("auth-tab-register").classList.toggle("active", isRegister);
+  $("auth-tab-login").setAttribute("aria-selected", String(!isRegister));
+  $("auth-tab-register").setAttribute("aria-selected", String(isRegister));
+  $("auth-displayname-field").classList.toggle("hidden", !isRegister);
+  $("auth-password").setAttribute("autocomplete", isRegister ? "new-password" : "current-password");
+  $("auth-error").classList.add("hidden");
+}
+
+function showAuthError(message) {
+  const box = $("auth-error");
+  box.textContent = message;
+  box.classList.remove("hidden");
+}
+
+/** 根据登录态刷新顶栏。 */
+function renderAuthState() {
+  const button = $("login-open");
+  if (state.user) {
+    button.textContent = state.user.display_name || state.user.username;
+    button.classList.add("signed-in");
+    button.title = "查看账号";
+  } else {
+    button.textContent = "登录 / 注册";
+    button.classList.remove("signed-in");
+    button.title = "登录或注册";
+  }
+}
+
+async function refreshMe() {
+  try {
+    const resp = await fetch("/api/v1/me");
+    if (resp.status === 401) {
+      state.user = null;
+      renderAuthState();
+      return null;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    state.user = data.user;
+    renderAuthState();
+    return data.user;
+  } catch (err) {
+    // 认证服务不可用时按未登录处理，不阻塞剪辑主流程
+    state.user = null;
+    renderAuthState();
+    return null;
+  }
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const username = $("auth-username").value.trim();
+  const password = $("auth-password").value;
+  if (username.length < 3) {
+    showAuthError("用户名至少 3 个字符");
+    return;
+  }
+  if (password.length < 8) {
+    showAuthError("密码至少 8 位");
+    return;
+  }
+  const button = $("auth-submit");
+  button.disabled = true;
+  $("login-status").textContent = state.authMode === "register" ? "正在注册…" : "正在登录…";
+  try {
+    const endpoint = state.authMode === "register" ? "register" : "login";
+    const body = { username, password };
+    if (state.authMode === "register") {
+      body.display_name = $("auth-displayname").value.trim();
+    }
+    const resp = await fetch(`/api/v1/auth/${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    state.user = data.user;
+    renderAuthState();
+    $("login-status").textContent = `已登录：${data.user.display_name || data.user.username}`;
+    $("auth-password").value = "";
+    loginDialog.close();
+    showDemoToast(`欢迎，${data.user.display_name || data.user.username}`);
+    loadHistory();
+  } catch (err) {
+    showAuthError(err.message);
+    $("login-status").textContent = "未登录";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("login-open").addEventListener("click", () => {
+  if (state.user) {
+    $("account-name").textContent = state.user.display_name || state.user.username;
+    $("account-username").textContent = state.user.username;
+    $("account-provider").textContent =
+      { local: "用户名密码", wechat: "微信", qq: "QQ" }[state.user.provider] || state.user.provider;
+    $("account-expiry").textContent = state.user.member_until
+      ? new Date(state.user.member_until * 1000).toLocaleDateString()
+      : "未开通";
+    accountDialog.showModal();
+    return;
+  }
+  setAuthMode("login");
+  $("login-status").textContent = "未登录";
+  $("auth-error").classList.add("hidden");
+  loginDialog.showModal();
+});
+
+$("auth-tab-login").addEventListener("click", () => setAuthMode("login"));
+$("auth-tab-register").addEventListener("click", () => setAuthMode("register"));
+$("auth-form").addEventListener("submit", submitAuth);
+$("auth-later").addEventListener("click", () => loginDialog.close());
+
+$("account-logout").addEventListener("click", async () => {
+  try {
+    await fetch("/api/v1/auth/logout", { method: "POST" });
+  } catch (err) {
+    /* 即使请求失败也清本地状态，避免界面显示已登录但服务端已失效 */
+  }
+  state.user = null;
+  renderAuthState();
+  accountDialog.close();
+  showDemoToast("已退出登录");
+  loadHistory();
+});
+
+/** OAuth 按钮：只有服务端配置了凭据才可用，否则如实提示未接入。 */
+async function loadProviders() {
+  try {
+    const resp = await fetch("/api/v1/auth/providers");
+    const data = await resp.json();
+    (data.providers || []).forEach((provider) => {
+      const note = $(`oauth-${provider.id}-note`);
+      const button = document.querySelector(`[data-oauth-provider="${provider.id}"]`);
+      if (!note || !button) return;
+      if (provider.available) {
+        note.textContent = "可用，点击授权";
+        button.disabled = false;
+      } else {
+        note.textContent = "未配置凭据，暂不可用";
+        button.disabled = true;
+        button.classList.add("unavailable");
+      }
+    });
+  } catch (err) {
+    /* 静默：OAuth 不是主路径 */
+  }
+}
+
 document.querySelectorAll("[data-oauth-provider]").forEach((button) => {
-  button.addEventListener("click", () => {
-    $("login-status").textContent =
-      `${button.dataset.oauthProvider} OAuth 尚未接入；当前仍为未登录演示。`;
+  button.addEventListener("click", async () => {
+    const provider = button.dataset.oauthProvider;
+    if (button.disabled) return;
+    try {
+      const resp = await fetch(`/api/v1/auth/${provider}/authorize`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      window.location.href = data.authorize_url;
+    } catch (err) {
+      $("login-status").textContent = `无法发起 ${provider} 登录：${err.message}`;
+    }
   });
 });
 
@@ -439,21 +590,6 @@ document.querySelectorAll("[data-demo-toast]").forEach((button) => {
   button.addEventListener("click", () => showDemoToast(button.dataset.demoToast));
 });
 
-$("library-search").addEventListener("input", (event) => {
-  const query = event.target.value.trim().toLocaleLowerCase();
-  let visibleCount = 0;
-  document.querySelectorAll(".project-card").forEach((card) => {
-    const matches = card.dataset.search.toLocaleLowerCase().includes(query);
-    card.classList.toggle("hidden", !matches);
-    if (matches) visibleCount += 1;
-  });
-  $("library-empty").classList.toggle("hidden", visibleCount > 0);
-});
-$("library-refresh").addEventListener("click", () => {
-  $("library-search").value = "";
-  $("library-search").dispatchEvent(new Event("input"));
-  showDemoToast("已重置本页示例列表；未请求或保存任何服务端数据。");
-});
 const editorVideo = $("editor-video");
 const roughcutVideo = $("roughcut-video");
 function sourceForEditorClip(clip) {
@@ -595,8 +731,8 @@ function enterFineEditor() {
         inPoint,
         outPoint,
         speed: 1,
-        filter: "原片",
-        transition: "无",
+        look: "original",
+        transition: "none",
       };
     })
     .filter(Boolean);
@@ -632,7 +768,6 @@ function enterFineEditor() {
 function leaveFineEditor() {
   document.body.classList.remove("editing-mode");
   $("auto-view").classList.remove("hidden");
-  $("library-view").classList.add("hidden");
   $("editor-view").classList.add("hidden");
   window.scrollTo({ top: $("step-result").offsetTop, behavior: "smooth" });
 }
@@ -804,12 +939,7 @@ function updateFineControls() {
   document.querySelectorAll("[data-fine-speed]").forEach((button) => {
     button.classList.toggle("selected", Number(button.dataset.fineSpeed) === clip.speed);
   });
-  document.querySelectorAll("[data-fine-filter]").forEach((button) => {
-    button.classList.toggle("selected", button.dataset.fineFilter === clip.filter);
-  });
-  document.querySelectorAll("[data-fine-transition]").forEach((button) => {
-    button.classList.toggle("selected", button.dataset.fineTransition === clip.transition);
-  });
+  syncLookSelection(clip);
   updateTrimVisual();
 }
 
@@ -843,8 +973,8 @@ $("add-source-clip").addEventListener("click", () => {
     inPoint: 0,
     outPoint: source.duration,
     speed: 1,
-    filter: "原片",
-    transition: "无",
+    look: "original",
+    transition: "none",
   };
   state.editorClips.push(clip);
   state.selectedEditorClipId = clip.id;
@@ -1030,27 +1160,407 @@ document.querySelectorAll("[data-fine-speed]").forEach((button) => {
     updateFineControls();
   });
 });
-document.querySelectorAll("[data-fine-filter]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const clip = activeEditorClip();
-    if (!clip) return;
-    clip.filter = button.dataset.fineFilter;
-    setEditorStatus(`已选择${clip.filter}滤镜；仅暂存于页面，尚未应用到预览或导出。`);
-    updateFineControls();
+/* ---------- 滤镜与转场（预设目录来自后端，导出时真实生效） ---------- */
+state.presets = { looks: [], transitions: [] };
+state.lookGroup = "全部";
+
+const LOOK_GROUP_ORDER = ["全部", "基础", "调色", "氛围", "质感"];
+const TRANSITION_GROUP_ORDER = ["基础", "擦除", "滑动", "形状", "特效"];
+
+function lookById(id) {
+  return state.presets.looks.find((item) => item.id === id) || null;
+}
+
+function transitionById(id) {
+  return state.presets.transitions.find((item) => item.id === id) || null;
+}
+
+/** 把滤镜 CSS 近似应用到预览视频，让用户点导出前就看到大致效果。 */
+function applyLookPreview(clip) {
+  const look = lookById(clip?.look || "original");
+  const css = look?.css && look.css !== "none" ? look.css : "";
+  editorVideo.style.filter = css;
+  roughcutVideo.style.filter = css;
+  const overlay = $("look-overlay");
+  if (overlay) {
+    overlay.className = "look-overlay";
+    if (look?.overlay) overlay.classList.add(`overlay-${look.overlay}`);
+  }
+}
+
+async function loadPresets() {
+  try {
+    const resp = await fetch("/api/v1/presets");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    state.presets = await resp.json();
+  } catch (err) {
+    // 目录加载失败时至少保证"原片"可用，不让精剪页整体崩掉
+    state.presets = {
+      looks: [{ id: "original", label: "原片", group: "基础", css: "none", overlay: "", description: "" }],
+      transitions: [{ id: "none", label: "无", group: "基础", duration: 0, description: "" }],
+    };
+  }
+  renderLookTabs();
+  renderLookGrid();
+  renderTransitionGrid();
+}
+
+function renderLookTabs() {
+  const tabs = $("look-tabs");
+  if (!tabs) return;
+  tabs.textContent = "";
+  const groups = LOOK_GROUP_ORDER.filter(
+    (group) => group === "全部" || state.presets.looks.some((l) => l.group === group)
+  );
+  groups.forEach((group) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "tab");
+    button.textContent = group;
+    button.className = group === state.lookGroup ? "active" : "";
+    button.setAttribute("aria-selected", group === state.lookGroup ? "true" : "false");
+    button.addEventListener("click", () => {
+      state.lookGroup = group;
+      renderLookTabs();
+      renderLookGrid();
+    });
+    tabs.appendChild(button);
   });
+}
+
+function renderLookGrid() {
+  const grid = $("look-grid");
+  if (!grid) return;
+  grid.textContent = "";
+  const items = state.presets.looks.filter(
+    (look) => state.lookGroup === "全部" || look.group === state.lookGroup
+  );
+  items.forEach((look) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "look-card";
+    card.dataset.lookId = look.id;
+    card.setAttribute("role", "option");
+    card.title = look.description || look.label;
+
+    const thumb = document.createElement("span");
+    thumb.className = "look-thumb";
+    // 用渐变模拟画面，叠上预设 CSS，让缩略图能体现色调差异
+    thumb.style.filter = look.css && look.css !== "none" ? look.css : "none";
+    if (look.overlay === "grain") thumb.classList.add("thumb-grain");
+    if (look.overlay === "vignette") thumb.classList.add("thumb-vignette");
+
+    const name = document.createElement("span");
+    name.className = "look-name";
+    name.textContent = look.label;
+
+    card.append(thumb, name);
+    card.addEventListener("click", () => {
+      const clip = activeEditorClip();
+      if (!clip) return;
+      clip.look = look.id;
+      applyLookPreview(clip);
+      setEditorStatus(
+        look.id === "original"
+          ? "已恢复原片色调。"
+          : `已应用「${look.label}」滤镜；导出成片时会真实写入。`
+      );
+      updateFineControls();
+    });
+    grid.appendChild(card);
+  });
+  syncLookSelection(activeEditorClip());
+}
+
+function renderTransitionGrid() {
+  const grid = $("transition-grid");
+  if (!grid) return;
+  grid.textContent = "";
+  const groups = TRANSITION_GROUP_ORDER.filter((group) =>
+    state.presets.transitions.some((t) => t.group === group)
+  );
+  groups.forEach((group) => {
+    const heading = document.createElement("p");
+    heading.className = "look-group-title";
+    heading.textContent = group;
+    grid.appendChild(heading);
+
+    state.presets.transitions
+      .filter((item) => item.group === group)
+      .forEach((trans) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "look-card look-card-transition";
+        card.dataset.transitionId = trans.id;
+        card.setAttribute("role", "option");
+        card.title = trans.description || trans.label;
+
+        const thumb = document.createElement("span");
+        thumb.className = "trans-thumb";
+        if (trans.id !== "none" && trans.duration > 0) {
+          thumb.style.animationDuration = `${Math.max(0.6, trans.duration * 2)}s`;
+        }
+
+        const name = document.createElement("span");
+        name.className = "look-name";
+        name.textContent = trans.label;
+
+        card.append(thumb, name);
+        card.addEventListener("click", () => {
+          const clip = activeEditorClip();
+          if (!clip) return;
+          clip.transition = trans.id;
+          setEditorStatus(
+            trans.id === "none"
+              ? "已设为硬切，无转场。"
+              : `转场已设为「${trans.label}」；导出时与下一片段衔接生效。`
+          );
+          updateFineControls();
+        });
+        grid.appendChild(card);
+      });
+  });
+  syncLookSelection(activeEditorClip());
+}
+
+/** 高亮当前片段选中的滤镜与转场。 */
+function syncLookSelection(clip) {
+  const lookId = clip?.look || "original";
+  const transitionId = clip?.transition || "none";
+  document.querySelectorAll("[data-look-id]").forEach((card) => {
+    card.classList.toggle("selected", card.dataset.lookId === lookId);
+    card.setAttribute("aria-selected", card.dataset.lookId === lookId ? "true" : "false");
+  });
+  document.querySelectorAll("[data-transition-id]").forEach((card) => {
+    card.classList.toggle("selected", card.dataset.transitionId === transitionId);
+    card.setAttribute(
+      "aria-selected",
+      card.dataset.transitionId === transitionId ? "true" : "false"
+    );
+  });
+  const note = $("look-note");
+  if (note) {
+    const look = lookById(lookId);
+    note.textContent = look && look.id !== "original"
+      ? `${look.description || look.label} · 预览为近似效果，导出时真实写入`
+      : "滤镜会真实写入导出的成片；预览为近似效果。";
+  }
+}
+
+const lookStrength = $("look-strength");
+if (lookStrength) {
+  lookStrength.addEventListener("input", () => {
+    $("look-strength-label").textContent = `${lookStrength.value}%`;
+    // 强度通过 CSS 的不透明度叠加近似，导出侧暂按 100% 写入
+    editorVideo.style.opacity = String(0.55 + Number(lookStrength.value) / 220);
+  });
+}
+
+/* ---------- 草稿保存与真实渲染 ---------- */
+const DRAFT_KEY = "kingclip.editorDrafts";
+
+function draftStore() {
+  try {
+    return JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
+  } catch (err) {
+    return {};
+  }
+}
+
+/** 草稿只存页面级的剪辑意图（时间点/滤镜/转场），不存媒体本身。 */
+function serializeDraft() {
+  return {
+    jobId: state.jobId,
+    savedAt: Date.now(),
+    clips: state.editorClips.map((clip) => ({
+      clip_id: clip.id,
+      source_id: String(clip.sourceId),
+      start: Number(clip.inPoint),
+      end: Number(clip.outPoint),
+      speed: Number(clip.speed || 1),
+      look: clip.look || "original",
+      transition: clip.transition || "none",
+    })),
+  };
+}
+
+$("editor-save-draft").addEventListener("click", () => {
+  if (!state.jobId) return;
+  if (!state.editorClips.length) {
+    setEditorStatus("草稿为空，没有可保存的片段。");
+    return;
+  }
+  try {
+    const store = draftStore();
+    store[state.jobId] = serializeDraft();
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(store));
+    setEditorStatus(`草稿已保存到本机浏览器（${state.editorClips.length} 个片段）。刷新后可恢复。`);
+  } catch (err) {
+    setEditorStatus("保存失败：浏览器存储不可用或空间不足。");
+  }
 });
-document.querySelectorAll("[data-fine-transition]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const clip = activeEditorClip();
-    if (!clip) return;
-    clip.transition = button.dataset.fineTransition;
-    setEditorStatus(`转场已设为${clip.transition}；仅暂存于页面，尚未应用到预览或导出。`);
-    updateFineControls();
-  });
+
+$("editor-export").addEventListener("click", async () => {
+  if (!state.jobId) return;
+  if (!state.editorClips.length) {
+    setEditorStatus("草稿为空，无法导出。");
+    return;
+  }
+  const button = $("editor-export");
+  button.disabled = true;
+  setEditorStatus("正在渲染：滤镜与转场会写入成片，时长取决于片段数量…");
+  try {
+    const resp = await fetch(`/api/v1/jobs/${state.jobId}/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(serializeDraft()),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    setEditorStatus(
+      `渲染完成：${data.clip_count} 个片段 · ${data.duration_sec.toFixed(1)} 秒` +
+        (data.used_transition ? "（含转场，已扣除转场时长）" : "") +
+        "。可在下方预览并下载。"
+    );
+    const url = `/api/jobs/${state.jobId}/video?edit=1`;
+    const container = $("editor-export-result");
+    if (container) container.classList.remove("hidden");
+    const preview = $("editor-export-preview");
+    if (preview) {
+      preview.classList.remove("hidden");
+      preview.src = url;
+      preview.load();
+    }
+    const link = $("editor-export-download");
+    if (link) {
+      link.classList.remove("hidden");
+      link.href = `/api/jobs/${state.jobId}/download?edit=1`;
+    }
+  } catch (err) {
+    setEditorStatus(`渲染失败：${err.message}`);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 /* 初始化 */
 renderVideoList();
+refreshMe();
+loadProviders();
+loadHistory();
+loadPresets();
+
+/* 支持 #login / #register 直接打开对应表单（便于分享和自动化检查） */
+if (location.hash === "#register") {
+  setAuthMode("register");
+  loginDialog.showModal();
+} else if (location.hash === "#login") {
+  setAuthMode("login");
+  loginDialog.showModal();
+}
+
+/* 历史任务列表：解决「重新打开后记录消失」 */
+async function loadHistory() {
+  const hint = $("history-hint");
+  try {
+    const resp = await fetch("/api/v1/jobs?limit=20");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    renderHistory(data.jobs || []);
+    hint.textContent = data.count
+      ? `共 ${data.count} 条${data.signed_in ? "" : "（未登录，仅显示本机匿名任务）"}`
+      : "";
+  } catch (err) {
+    hint.textContent = "无法加载历史任务";
+    $("history-empty").classList.remove("hidden");
+  }
+}
+
+function renderHistory(jobs) {
+  const list = $("history-list");
+  list.textContent = "";
+  const empty = $("history-empty");
+  if (!jobs.length) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  jobs.forEach((job) => {
+    const li = document.createElement("li");
+    li.className = "history-item";
+
+    const main = document.createElement("div");
+    main.className = "history-main";
+    const title = document.createElement("strong");
+    title.textContent = job.videos?.[0] || "未命名任务";
+    if (job.videos && job.videos.length > 1) {
+      title.textContent += ` 等 ${job.videos.length} 段`;
+    }
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    const when = job.created_at ? new Date(job.created_at * 1000).toLocaleString() : "";
+    const statusText = job.status === "done"
+      ? `${job.clip_count} 段 · ${Number(job.duration_sec || 0).toFixed(1)} 秒`
+      : job.status === "failed" ? "失败" : job.stage_label || job.status;
+    meta.textContent = [when, statusText, job.anchor_label].filter(Boolean).join(" · ");
+    main.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "history-actions";
+
+    if (job.status === "done" && job.has_output) {
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "ghost";
+      open.textContent = "查看成片";
+      open.addEventListener("click", () => restoreJob(job));
+      actions.appendChild(open);
+
+      const dl = document.createElement("a");
+      dl.className = "ghost";
+      dl.href = `/api/jobs/${job.id}/download`;
+      dl.textContent = "下载";
+      dl.setAttribute("download", "");
+      actions.appendChild(dl);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "demo-tag";
+      badge.textContent = job.status === "failed" ? "失败" : "进行中";
+      actions.appendChild(badge);
+      if (job.status !== "failed") {
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "ghost";
+        open.textContent = "查看进度";
+        open.addEventListener("click", () => restoreJob(job));
+        actions.appendChild(open);
+      }
+    }
+
+    li.append(main, actions);
+    list.appendChild(li);
+  });
+}
+
+/** 点击历史任务：恢复到该任务的进度或成片。 */
+function restoreJob(job) {
+  state.jobId = job.id;
+  if (job.status === "done") {
+    state.inFlight = false;
+    updateStartButton();
+    finish(job);
+    return;
+  }
+  if (job.status === "failed") {
+    showError(job.error || "该任务已失败，请重新提交素材");
+    return;
+  }
+  state.inFlight = true;
+  updateStartButton();
+  $("step-progress").classList.remove("hidden");
+  renderJob(job);
+  poll(0);
+}
 
 /* 支持 ?job=xxx 直接打开某次结果（可分享链接，也方便刷新后恢复） */
 const presetJob = new URLSearchParams(location.search).get("job");
@@ -1060,4 +1570,24 @@ if (presetJob) {
   updateStartButton();
   $("step-progress").classList.remove("hidden");
   poll(0);
+} else {
+  /* 没指定 job 时，自动恢复最近一次「进行中」的任务（刷新不丢进度） */
+  autoResumeLatest();
+}
+
+async function autoResumeLatest() {
+  try {
+    const resp = await fetch("/api/v1/jobs?limit=5");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const running = (data.jobs || []).find(
+      (job) => job.status !== "done" && job.status !== "failed"
+    );
+    if (!running) return;
+    // 只在用户还没开始操作时自动接管，避免打断新提交
+    if (state.videos.length || state.inFlight) return;
+    restoreJob(running);
+  } catch (err) {
+    /* 静默失败：历史恢复不是关键路径 */
+  }
 }

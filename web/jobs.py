@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kingclip.clip import (
     ClipError,
@@ -28,6 +29,12 @@ from kingclip.config import load_pipeline_config
 from kingclip.conform import VideoSpec, needs_conform, pick_target
 from kingclip.pipeline import analyze
 from web.bgm import BgmError, mix_bgm
+
+if TYPE_CHECKING:
+    from web.db import Database
+
+# 与 retention.RETENTION_DAYS 保持一致：成片保留 15 天。
+RETENTION_DAYS = 15
 
 MAX_VIDEOS = 8
 MAX_TOTAL_DURATION = 30 * 60  # 30 分钟，防止一个任务把机器占死
@@ -100,6 +107,7 @@ class Job:
     kill_pre: float = 3.0
     kill_post: float = 3.0
     submission_key: str = ""
+    user_id: str = ""
 
     def snapshot(self) -> dict:
         return {
@@ -144,26 +152,32 @@ class Job:
             "duration_sec": round(self.duration_sec, 2),
             "has_output": self.output_path is not None,
             "bgm_source": self.bgm_source,
+            "user_id": self.user_id,
+            "created_at": round(self.created_at, 3),
+            "updated_at": round(self.updated_at, 3),
         }
 
 
 class JobManager:
-    def __init__(self, work_root: Path, config_path: str | None = None) -> None:
+    def __init__(self, work_root: Path, config_path: str | None = None,
+                 db: Database | None = None) -> None:
         self.work_root = Path(work_root)
         self.work_root.mkdir(parents=True, exist_ok=True)
         self._state_dir = self.work_root / ".state"
         self._state_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = config_path
+        self.db = db
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kingclip-job")
         self._restore_jobs()
 
     # ---------- 对外接口 ----------
-    def submit(self, video_paths: list[Path], bgm_path: Path | None = None,
-               bgm_source: str = "", anchor: str = "kills",
+    def submit(self, video_paths: list[Path], bgm_path: Path | None = None,               bgm_source: str = "", anchor: str = "kills",
                kill_pre: float = 3.0, kill_post: float = 3.0,
-               submission_key: str = "") -> Job:
+               submission_key: str = "", user_id: str = "") -> Job:
+        # 允许调用方传 str，内部统一成 Path，避免下游 p.name 崩在字符串上。
+        video_paths = [Path(p) for p in video_paths]
         if not video_paths:
             raise JobError("没有收到视频文件")
         if len(video_paths) > MAX_VIDEOS:
@@ -190,6 +204,7 @@ class JobManager:
             kill_pre=kill_pre,
             kill_post=kill_post,
             submission_key=submission_key,
+            user_id=user_id,
         )
         try:
             with self._lock:
@@ -242,6 +257,68 @@ class JobManager:
             encoding="utf-8",
         )
         temporary.replace(target)
+        self._persist_job_row(job)
+
+    def _persist_job_row(self, job: Job) -> None:
+        """同步写一行到 jobs 表，供 /api/v1/jobs 列表查询。
+
+        数据库写失败不能让任务本身失败（磁盘状态文件已经是权威副本），
+        所以这里吞掉异常只记日志，避免因为列表索引坏了导致剪辑中断。
+        """
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "INSERT INTO jobs(id, user_id, project_id, status, stage, progress, "
+                "anchor, message, error, created_at, updated_at, expires_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "status=excluded.status, stage=excluded.stage, progress=excluded.progress, "
+                "anchor=excluded.anchor, message=excluded.message, error=excluded.error, "
+                "updated_at=excluded.updated_at",
+                (
+                    job.id,
+                    job.user_id or None,
+                    None,
+                    job.status,
+                    job.stage,
+                    float(job.progress),
+                    job.anchor,
+                    job.message,
+                    job.error,
+                    job.created_at,
+                    job.updated_at,
+                    job.created_at + RETENTION_DAYS * 24 * 3600,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - 索引写失败不应影响剪辑主流程
+            logger.warning("无法写入任务索引 %s", job.id, exc_info=True)
+
+    def list_jobs(self, user_id: str = "", limit: int = 50) -> list[Job]:
+        """按用户列出任务，最近的在前。
+
+        优先查数据库索引（跨重启可靠）；数据库不可用时退回内存。
+        """
+        limit = max(1, min(int(limit), 200))
+        if self.db is not None:
+            try:
+                rows = self.db.query(
+                    "SELECT id FROM jobs WHERE COALESCE(user_id, '')=? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (user_id, limit),
+                )
+                result = []
+                for row in rows:
+                    job = self._jobs.get(row["id"])
+                    if job is not None:
+                        result.append(job)
+                return result
+            except Exception:  # noqa: BLE001
+                logger.warning("任务索引查询失败，退回内存列表", exc_info=True)
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if (j.user_id or "") == user_id]
+        jobs.sort(key=lambda j: j.created_at, reverse=True)
+        return jobs[:limit]
 
     def _restore_jobs(self) -> None:
         for state_file in self._state_dir.glob("*.json"):
@@ -288,6 +365,7 @@ class JobManager:
                     kill_pre=float(data.get("kill_pre", 3.0)),
                     kill_post=float(data.get("kill_post", 3.0)),
                     submission_key=str(data.get("submission_key", "")),
+                    user_id=str(data.get("user_id", "")),
                 )
                 if job.status not in ("done", "failed"):
                     job.status = "failed"

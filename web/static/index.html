@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=roughcut-editor-6" />
+<link rel="stylesheet" href="/style.css?v=auth-10" />
 </head>
 <body>
 <header class="topbar">
@@ -22,11 +22,6 @@
 </header>
 
 <main>
-  <nav class="workspace-nav" aria-label="工作区">
-    <button class="workspace-tab active" type="button" data-view="auto-view">自动剪辑</button>
-    <button class="workspace-tab" type="button" data-view="library-view">项目 · 素材</button>
-  </nav>
-
   <div id="auto-view" class="workspace-view">
   <!-- 第一步：上传视频 -->
   <section class="card" id="step-upload">
@@ -175,69 +170,20 @@
     <p class="error" id="error-text"></p>
     <p class="muted small" id="error-hint"></p>
   </section>
-  </div>
 
-  <section class="workspace-view hidden" id="library-view" aria-labelledby="library-title">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 id="library-title">我的项目与视频</h2>
-          <p class="muted">项目和素材管理界面示例</p>
-        </div>
-        <span class="demo-tag">示例数据</span>
-      </div>
-      <div class="notice">
-        <strong>素材保留策略：30 天</strong>
-        <span>正式保存、删除和到期清理需由 Workbuddy 后端接入；下方内容只存在于此演示界面，不代表已登录或已持久化。</span>
-      </div>
-      <div class="library-toolbar">
-        <label class="sr-only" for="library-search">搜索示例项目</label>
-        <input id="library-search" type="search" placeholder="搜索示例项目" autocomplete="off" />
-        <button class="ghost" type="button" id="library-refresh">刷新示例</button>
-      </div>
-      <div class="project-list" id="project-list">
-        <article class="project-card" data-search="排位赛高光 示例项目">
-          <div class="project-mark">P</div>
-          <div class="project-copy">
-            <strong>排位赛高光 <span class="demo-tag">示例</span></strong>
-            <span>2 个示例视频 · 最近编辑 2 小时前</span>
-            <small>示例素材 · 到期信息仅作 30 天保留策略演示</small>
-          </div>
-          <button class="icon-button" type="button" data-demo-toast="示例项目不能在此真实删除">•••</button>
-        </article>
-        <article class="project-card" data-search="训练营片段 示例项目">
-          <div class="project-mark alternate">V</div>
-          <div class="project-copy">
-            <strong>训练营片段 <span class="demo-tag">示例</span></strong>
-            <span>1 个示例视频 · 最近编辑昨天</span>
-            <small>示例素材 · 到期信息仅作 30 天保留策略演示</small>
-          </div>
-          <button class="icon-button" type="button" data-demo-toast="示例项目不能在此真实删除">•••</button>
-        </article>
-      </div>
-      <p class="empty-state hidden" id="library-empty">没有匹配的示例项目</p>
-      <button class="secondary-action" type="button" data-demo-toast="项目创建与保存待 Workbuddy 后端接入">＋ 新建项目 <span>演示</span></button>
+  <!-- 历史任务：刷新或重开页面后，之前的成片仍能找回 -->
+  <section class="card" id="step-history">
+    <div class="card-head">
+      <h2>最近任务</h2>
+      <span class="hint" id="history-hint">加载中…</span>
     </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2>最近视频</h2>
-        <span class="demo-tag">全部为示例</span>
-      </div>
-      <div class="sample-video-list">
-        <article class="sample-video">
-          <div class="sample-thumb thumb-gold"><span>示例视频</span><b>00:32</b></div>
-          <div><strong>峡谷对局_示例.mp4</strong><small>MP4 · 1080p · 示例记录</small></div>
-          <span class="demo-tag">仅示例</span>
-        </article>
-        <article class="sample-video">
-          <div class="sample-thumb thumb-blue"><span>示例视频</span><b>00:18</b></div>
-          <div><strong>团战片段_示例.mp4</strong><small>MP4 · 720p · 示例记录</small></div>
-          <span class="demo-tag">仅示例</span>
-        </article>
-      </div>
-    </div>
+    <ul class="history-list" id="history-list"></ul>
+    <p class="empty-state hidden" id="history-empty">
+      还没有记录。完成一次自动剪辑后，任务会保存在这里，刷新或重开页面都不会丢。
+    </p>
+    <p class="muted small">任务与成片保存在本机，保留 15 天，到期后由后台自动清理。</p>
   </section>
+  </div>
 
   <section class="workspace-view hidden fine-editor" id="editor-view" aria-labelledby="editor-title">
     <header class="fine-editor-head">
@@ -260,6 +206,7 @@
     </section>
     <div class="fine-preview">
       <video id="editor-video" playsinline controls preload="metadata"></video>
+      <span class="look-overlay" id="look-overlay"></span>
       <span class="fine-preview-label" id="editor-preview-label">原始素材预览</span>
       <span class="fine-preview-error hidden" id="editor-preview-error"></span>
     </div>
@@ -320,21 +267,31 @@
           </div>
         </div>
         <div class="fine-tool-pane hidden" data-pane="filter">
-          <div class="fine-choice-row" role="group" aria-label="滤镜">
-            <button type="button" data-fine-filter="原片" class="selected">原片</button><button type="button" data-fine-filter="暖色">暖色</button><button type="button" data-fine-filter="冷调">冷调</button><button type="button" data-fine-filter="高对比">高对比</button>
+          <div class="look-toolbar">
+            <div class="look-tabs" role="tablist" aria-label="滤镜分组" id="look-tabs"></div>
+            <label class="look-strength">
+              强度
+              <input id="look-strength" type="range" min="0" max="100" step="5" value="100" />
+              <output id="look-strength-label">100%</output>
+            </label>
           </div>
+          <div class="look-grid" id="look-grid" role="listbox" aria-label="滤镜列表"></div>
+          <p class="look-note" id="look-note">滤镜会真实写入导出的成片；预览为近似效果。</p>
         </div>
         <div class="fine-tool-pane hidden" data-pane="transition">
-          <div class="fine-choice-row" role="group" aria-label="转场">
-            <button type="button" data-fine-transition="无" class="selected">无</button><button type="button" data-fine-transition="淡入淡出">淡入淡出</button><button type="button" data-fine-transition="闪白">闪白</button>
-          </div>
+          <p class="look-note">转场作用于两个相邻片段之间，时长由转场决定。</p>
+          <div class="look-grid look-grid-transition" id="transition-grid" role="listbox" aria-label="转场列表"></div>
         </div>
       </div>
       <div class="fine-save-row">
-        <button class="fine-save" type="button" data-demo-toast="编辑工程尚未保存：等待 Workbuddy 后端接入">保存草稿</button>
-        <button class="fine-export" type="button" data-demo-toast="暂不能导出：工程保存与渲染待 Workbuddy 后端接入">导出成片</button>
+        <button class="fine-save" id="editor-save-draft" type="button">保存草稿</button>
+        <button class="fine-export" id="editor-export" type="button">导出成片</button>
       </div>
       <p class="fine-status" id="editor-status" role="status" aria-live="polite">编辑操作尚未保存。</p>
+      <div class="fine-export-result hidden" id="editor-export-result">
+        <video id="editor-export-preview" class="hidden" playsinline controls preload="metadata"></video>
+        <a id="editor-export-download" class="fine-export hidden" download>下载渲染成片</a>
+      </div>
     </section>
     <nav class="fine-toolbar" aria-label="精剪工具">
       <button type="button" data-fine-tool="trim" class="active"><span>↔</span>裁切</button>
@@ -369,19 +326,65 @@
 </footer>
 
 <dialog id="login-dialog" class="login-dialog">
-  <form method="dialog">
+  <form id="auth-form" method="dialog" novalidate>
     <div class="dialog-head">
-      <div><span class="demo-tag">账号入口原型</span><h2>登录 KingClip</h2></div>
+      <div><span class="demo-tag" id="auth-badge">账号</span><h2 id="auth-title">登录 KingClip</h2></div>
       <button class="icon-button" type="submit" aria-label="关闭">×</button>
     </div>
-    <p class="muted">当前为未登录演示。OAuth 尚待 Workbuddy 后端接入，不会创建真实账号。</p>
-    <button class="oauth-option" type="button" data-oauth-provider="微信"><span class="oauth-icon wechat">微</span><span><strong>微信登录</strong><small>OAuth 待 Workbuddy 接入</small></span><b>›</b></button>
-    <button class="oauth-option" type="button" data-oauth-provider="QQ"><span class="oauth-icon qq">Q</span><span><strong>QQ 登录</strong><small>OAuth 待 Workbuddy 接入</small></span><b>›</b></button>
-    <p class="dialog-status" id="login-status" role="status" aria-live="polite">未连接认证服务 · 未登录</p>
-    <button class="ghost dialog-close" type="submit">稍后再说</button>
+
+    <div class="auth-tabs" role="tablist" aria-label="登录或注册">
+      <button type="button" id="auth-tab-login" class="active" role="tab" aria-selected="true">登录</button>
+      <button type="button" id="auth-tab-register" role="tab" aria-selected="false">注册</button>
+    </div>
+
+    <label class="auth-field">
+      <span>用户名</span>
+      <input id="auth-username" type="text" autocomplete="username" placeholder="3~40 个字符" minlength="3" maxlength="40" required />
+    </label>
+    <label class="auth-field">
+      <span>密码</span>
+      <input id="auth-password" type="password" autocomplete="current-password" placeholder="至少 8 位" minlength="8" maxlength="200" required />
+    </label>
+    <label class="auth-field hidden" id="auth-displayname-field">
+      <span>昵称（可选）</span>
+      <input id="auth-displayname" type="text" autocomplete="nickname" placeholder="不填就用用户名" maxlength="60" />
+    </label>
+
+    <p class="auth-error hidden" id="auth-error" role="alert"></p>
+    <button class="primary auth-submit" id="auth-submit" type="submit">登录</button>
+
+    <div class="auth-divider"><span>或</span></div>
+    <button class="oauth-option" type="button" data-oauth-provider="wechat">
+      <span class="oauth-icon wechat">微</span>
+      <span><strong>微信登录</strong><small id="oauth-wechat-note">检查中…</small></span>
+      <b>›</b>
+    </button>
+    <button class="oauth-option" type="button" data-oauth-provider="qq">
+      <span class="oauth-icon qq">Q</span>
+      <span><strong>QQ 登录</strong><small id="oauth-qq-note">检查中…</small></span>
+      <b>›</b>
+    </button>
+    <p class="dialog-status" id="login-status" role="status" aria-live="polite">未登录</p>
+    <button class="ghost dialog-close" type="button" id="auth-later">稍后再说</button>
+  </form>
+</dialog>
+
+<dialog id="account-dialog" class="login-dialog">
+  <form method="dialog">
+    <div class="dialog-head">
+      <div><span class="demo-tag">已登录</span><h2 id="account-name">账号</h2></div>
+      <button class="icon-button" type="submit" aria-label="关闭">×</button>
+    </div>
+    <dl class="account-info">
+      <div><dt>用户名</dt><dd id="account-username">—</dd></div>
+      <div><dt>登录方式</dt><dd id="account-provider">—</dd></div>
+      <div><dt>会员到期</dt><dd id="account-expiry">未开通</dd></div>
+    </dl>
+    <p class="muted small">会员与付费功能尚未接入，当前仅提供账号本身。</p>
+    <button class="ghost dialog-close" id="account-logout" type="button">退出登录</button>
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=roughcut-editor-6"></script>
+<script src="/app.js?v=auth-10"></script>
 </body>
 </html>

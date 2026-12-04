@@ -12,14 +12,20 @@ import mimetypes
 import shutil
 import threading
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from web.api_v1 import build_router
+from web.auth import SESSION_COOKIE, AuthService
 from web.bgm import BgmError, extract_audio
+from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
+from web.retention import RetentionService
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_WEB_ROOT = BASE_DIR.parent / "web_runs"
@@ -67,11 +73,35 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     upload_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    manager = JobManager(output_dir)
+    db = Database(root / "kingclip.db")
+    manager = JobManager(output_dir, db=db)
+    auth = AuthService(db)
+    retention = RetentionService(db, work_root=root)
     submissions: dict[str, str | None] = {}
     submissions_lock = threading.Lock()
-    app = FastAPI(title="KingClip Demo", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # 启动时先清一次，再交给后台线程按周期跑。
+        retention.start_background()
+        try:
+            yield
+        finally:
+            retention.stop_background()
+            manager.shutdown()
+
+    app = FastAPI(title="KingClip Demo", version="0.2.0", lifespan=lifespan)
     app.state.manager = manager
+    app.state.db = db
+    app.state.auth = auth
+    app.state.retention = retention
+
+    app.include_router(build_router(manager, auth))
+
+    def viewer_id(request: Request) -> str:
+        """当前请求者的归属 ID：登录了用 user_id，否则空串（匿名）。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        return user.id if user is not None else ""
 
     @app.get("/api/health")
     def health() -> dict:
@@ -79,6 +109,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
 
     @app.post("/api/jobs")
     async def create_job(
+        request: Request,
         videos: list[UploadFile] = File(...),
         bgm_audio: UploadFile | None = File(None),
         bgm_video: UploadFile | None = File(None),
@@ -138,6 +169,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 video_paths, bgm_path, bgm_source,
                 anchor=anchor, kill_pre=kill_pre, kill_post=kill_post,
                 submission_key=key,
+                user_id=viewer_id(request),
             )
             succeeded = True
             if reserved:
@@ -165,15 +197,26 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             raise HTTPException(404, "任务不存在")
         return job.snapshot()
 
+    def _pick_output(job, edit: bool) -> Path | None:
+        """edit=1 时优先返回精剪成片，没有就退回自动粗剪成片。"""
+        if edit and job.work_dir is not None:
+            candidate = job.work_dir / "edit_final.mp4"
+            if candidate.is_file():
+                return candidate
+        return job.output_path
+
     @app.get("/api/jobs/{job_id}/video")
-    def get_video(job_id: str) -> FileResponse:
+    def get_video(job_id: str, edit: int = 0) -> FileResponse:
         job = manager.get(job_id)
-        if job is None or job.output_path is None:
+        if job is None:
             raise HTTPException(404, "成片还没准备好")
-        if not job.output_path.exists():
+        target = _pick_output(job, bool(edit))
+        if target is None:
+            raise HTTPException(404, "成片还没准备好")
+        if not target.exists():
             raise HTTPException(410, "成片文件已被清理")
         return FileResponse(
-            job.output_path,
+            target,
             media_type="video/mp4",
             filename=f"kingclip_{job_id}.mp4",
             content_disposition_type="inline",
@@ -208,12 +251,13 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/jobs/{job_id}/download")
-    def download(job_id: str) -> FileResponse:
+    def download(job_id: str, edit: int = 0) -> FileResponse:
         job = manager.get(job_id)
-        if job is None or job.output_path is None or not job.output_path.exists():
+        target = _pick_output(job, bool(edit)) if job is not None else None
+        if target is None or not target.exists():
             raise HTTPException(404, "成片还没准备好")
         return FileResponse(
-            job.output_path,
+            target,
             media_type="video/mp4",
             filename=f"kingclip_{job_id}.mp4",
             content_disposition_type="attachment",
