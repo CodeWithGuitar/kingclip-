@@ -184,3 +184,38 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** 微信/QQ OAuth 未接真实凭据，只验证了「未配置时如实拒绝」；未在真机（物理手机）验证；精剪渲染未在长素材（>10 分钟）上测性能；Vibe Pay 支付未接入。
 
 **Rollback:** 回滚本轮提交即可；`looks.py`/`timeline.py`/`db.py`/`auth.py`/`api_v1.py` 为新增文件，删除后旧流程仍可独立运行（`cut_segment` 的 `look` 参数默认空串）。
+
+## 参考风格逆向与一键精剪（2026-12-04）
+
+**Scope:** 把宣传页承诺的「给参考视频，照着它的风格剪」从文案变成真实能力。
+
+**Changes:**
+
+- `src/kingclip/refstyle.py`：参考视频风格逆向。切点复用 `style.detect_cuts`；新增转场分类（黑场/白场/硬切/擦除/溶解）与调色匹配。
+- 调色匹配采用**预设原型**：标准测试卡过一遍全部预设滤镜建特征表，参考帧与原型比距离。早期「拿参考帧过滤镜再比」的问题问反了，只会选出效果最弱的滤镜。
+- 排除几何类预设（`mirror`/`chroma`/`glitch`）参与调色匹配——它们不改色彩统计，会被误判成最像。
+- 原型构建并行化：分析耗时 111s → 13s。
+- `src/kingclip/oneclick.py`：一键精剪。参考风格 → 找高光 → 按参考节奏切片 → 套滤镜转场 → 混入参考音轨。
+- `POST /api/oneclick` + 下载端点（防路径穿越）；工作台新增「一键精剪」卡片。
+- 上传体积超过 200MB 时前端预警（线上传输约 1.2MB/s，大文件必断）。
+
+**Validation:**
+
+- 已知滤镜回测：把标准卡先套上已知滤镜再让匹配器猜，**10 个命中 9 个**（noir/warm/cool/vivid/film/faded 全对）。
+- 真实素材端到端：`hy_lvbu_double` + 参考 `hy_jinchan_triple` → **34 秒出片**，6.0 秒成片，识别 139.9 BPM、卡点率 100%、套用「霓虹」+「溶解」，已混入参考音乐。
+- `pytest` — **662 passed**；`ruff check src tests web` — All checks passed。
+- 线上验证：版本 `oneclick-17`，一键精剪卡片存在，未登录调用返回 401。
+
+**Not validated:** 真实参考视频上调色置信度只有 **26%**，偏低；粒子/光效/贴纸无法识别也不会被模仿；长素材（>10 分钟）渲染性能未测。
+
+**Rollback:** 删除 `oneclick.py`/`refstyle.py` 与 `/api/oneclick` 端点、工作台对应卡片即可；识别与剪辑主流程不受影响。
+
+## 线上部署（2026-12-04）
+
+**Scope:** 让手机能访问。
+
+**Changes:** `cli.py` 支持 `PORT` 环境变量并绑定 `0.0.0.0`；FFmpeg 缺失时只警告不阻止启动（保证界面可用）；`deploy/` 目录由主仓库复制生成并加入 `.gitignore`。
+
+**Validation:** 线上 `/api/health` 正常；注册/登录/提交任务/OCR 识别全部走通（OCR 报告读取率 0/4 帧，是因为测试素材没有游戏 HUD，属正确行为）；引导页三层卡片正常渲染。
+
+**Not validated:** 云端与本机数据独立，历史成片未迁移；未在真实手机设备上验证上传与播放。
