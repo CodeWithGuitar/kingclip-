@@ -32,14 +32,16 @@ dedupe:
 
 # 片段裁剪（V0.2）。播报出现在击杀之后，所以前摇要比后摇长。
 clip:
-  default_pre: 12.0           # 默认向前取 12 秒（覆盖整场战斗）
-  default_post: 8.0           # 默认向后取 8 秒
+  default_pre: 3.0            # 默认可靠候选窗：向前 3 秒
+  default_post: 3.0           # 默认可靠候选窗：向后 3 秒
   per_event_pre:              # 按事件类型覆盖前摇
-    first_blood: 8.0
-    team_wipe: 10.0
+    first_blood: 3.0
+    team_wipe: 3.0
   per_event_post:
-    team_wipe: 6.0
-  merge_overlap: true         # 相邻片段重叠时合并，避免同一场战斗出两段
+    team_wipe: 3.0
+  broadcast_lag_sec: 1.5      # 播报晚于击杀出现，剪辑锚点向前校正
+  merge_overlap: true         # 连续事件的候选窗口合并为同一场战斗
+  merge_gap_sec: 2.0          # 允许候选窗口之间最多 2 秒间隔仍归为同一场战斗
   max_total_sec: 0            # 0 = 不限；设上限后按时间顺序累加，超出即停
   min_segment_sec: 1.0        # 短于此的片段直接丢弃
   crf: 23                     # 23 已经明显小于 20 的体积；再低会糊

@@ -23,7 +23,14 @@ class BgmError(RuntimeError):
 
 def _run(cmd: list[str], what: str) -> None:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+        )
     except FileNotFoundError as exc:
         raise BgmError(f"未找到 ffmpeg（{what}）") from exc
     except subprocess.TimeoutExpired as exc:

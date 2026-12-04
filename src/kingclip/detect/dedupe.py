@@ -39,6 +39,10 @@ class Event:
     needs_review: bool = False
     merged_count: int = 1
     merged_from: list[str] = field(default_factory=list)
+    anchor_source: str = "broadcast"
+    change_count: int = 1
+    uncertain_start: float | None = None
+    uncertain_end: float | None = None
 
     def as_dict(self, review_threshold: float = 0.7) -> dict:
         return {
@@ -54,6 +58,14 @@ class Event:
             "needs_review": self.needs_review or self.confidence < review_threshold,
             "merged_count": self.merged_count,
             "merged_from": self.merged_from,
+            "anchor_source": self.anchor_source,
+            "change_count": self.change_count,
+            "uncertain_start": (
+                round(self.uncertain_start, 2) if self.uncertain_start is not None else None
+            ),
+            "uncertain_end": (
+                round(self.uncertain_end, 2) if self.uncertain_end is not None else None
+            ),
         }
 
 

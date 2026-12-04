@@ -44,6 +44,8 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # FastAPI 依赖注入必须把 File(...) 写在默认参数里，B008 对它是误报
 "web/app.py" = ["B008"]
+# 同理：api_v1 的 File(...) 也是 FastAPI 依赖注入写法
+"web/api_v1.py" = ["B008"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

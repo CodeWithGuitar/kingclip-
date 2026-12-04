@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -346,12 +347,18 @@ def cmd_web(args) -> int:
         return 2
 
     host = args.host
+    port = args.port
+    # 云端部署会注入 PORT；此时必须监听 0.0.0.0，否则反向代理进不来。
+    env_port = os.environ.get("PORT", "").strip()
+    if env_port.isdigit():
+        port = int(env_port)
+        host = "0.0.0.0"
     # 0.0.0.0 时浏览器不能访问 0.0.0.0，要换成局域网 IP 才能给手机用
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    url = f"http://{display_host}:{args.port}"
+    url = f"http://{display_host}:{port}"
     app = create_app(Path(args.data_dir) if args.data_dir else None)
 
-    if not args.no_browser:
+    if not args.no_browser and not env_port:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
     print()
@@ -359,12 +366,12 @@ def cmd_web(args) -> int:
     print(f"  地址：{url}")
     if host in ("0.0.0.0", "::"):
         for ip in _lan_ips():
-            print(f"  手机访问：http://{ip}:{args.port}（需同一 WiFi）")
+            print(f"  手机访问：http://{ip}:{port}（需同一 WiFi）")
     print(f"  数据：{args.data_dir or (Path(__file__).resolve().parents[2] / 'web_runs')}")
     print("  停止：Ctrl+C")
     print()
     try:
-        uvicorn.run(app, host=host, port=args.port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning")
     except OSError as exc:
         print(f"端口 {args.port} 启动失败：{exc}\n换个端口试试：--port 8010", file=sys.stderr)
         return 2
@@ -418,10 +425,19 @@ def cmd_score(args) -> int:
         print(f"  比分区域  x {r.x:.3f}  y {r.y:.3f}  w {r.w:.3f}  h {r.h:.3f}")
         print(f"  扫描      {scan.frames} 帧 @{args.fps:g}fps，读到 {scan.reads} 帧"
               f"（{scan.read_ratio:.1%}）")
-        print(f"  击杀      {len(scan.marks)} 次，首 {first[0]}vs{first[1]}"
+        print(f"  计数变化  {sum(m.change_count for m in scan.marks)} 次 / "
+              f"{len(scan.marks)} 个区间，首 {first[0]}vs{first[1]}"
               f" → 末 {last[0]}vs{last[1]}")
-        shown = ", ".join(f"{m.timestamp:.2f}s" for m in scan.marks[:12])
-        print(f"  时刻      {shown}{' …' if len(scan.marks) > 12 else ''}")
+        shown = ", ".join(
+            (
+                f"{m.uncertain_start:.2f}–{m.uncertain_end:.2f}s(待复核)"
+                if m.needs_review and m.uncertain_start is not None
+                and m.uncertain_end is not None
+                else f"{m.timestamp:.2f}s"
+            )
+            for m in scan.marks[:12]
+        )
+        print(f"  时刻/区间 {shown}{' …' if len(scan.marks) > 12 else ''}")
         print("  提示      比分只知道「有人头」，不知道连杀档次；POV 素材优先用播报。")
 
     if args.save:
@@ -455,7 +471,9 @@ def _score_marks(args, meta, video: str, quiet: bool = False):
         try:
             marks = load_marks(cache)
             if not quiet:
-                print(f"  比分锚点  复用 {cache}（{len(marks)} 次击杀）")
+                print(f"  比分锚点  复用 {cache}（"
+                      f"{sum(mark.change_count for mark in marks)} 次变化 / "
+                      f"{len(marks)} 个区间）")
             return marks
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"  比分缓存读不了，改为重新扫描：{exc}", file=sys.stderr)
@@ -474,7 +492,8 @@ def _score_marks(args, meta, video: str, quiet: bool = False):
     )
     if not quiet:
         print(f"  比分锚点  {scan.frames} 帧 / 读取率 {scan.read_ratio:.1%} / "
-              f"{len(scan.marks)} 次击杀（已缓存 {cache}）")
+              f"{sum(mark.change_count for mark in scan.marks)} 次变化 / "
+              f"{len(scan.marks)} 个区间（已缓存 {cache}）")
     return scan.marks  # type: ignore[return-value]
 
 
@@ -494,7 +513,9 @@ def _kill_moments(args, meta, video: str):
     if cache.exists():
         try:
             moments = load_moments(cache)
-            print(f"  击杀计数  复用 {cache}（{len(moments)} 次）")
+            print(f"  击杀计数  复用 {cache}（"
+                  f"{sum(moment.change_count for moment in moments)} 次变化 / "
+                  f"{len(moments)} 个区间）")
             return moments
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"  击杀计数缓存读不了，改为重新扫描：{exc}", file=sys.stderr)
@@ -512,7 +533,8 @@ def _kill_moments(args, meta, video: str):
         json.dumps(scan.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(f"  击杀计数  {scan.frames} 帧 / 读取率 {scan.read_ratio:.1%} / "
-          f"{len(scan.moments)} 次（已缓存 {cache}）")
+          f"{sum(moment.change_count for moment in scan.moments)} 次变化 / "
+          f"{len(scan.moments)} 个区间（已缓存 {cache}）")
     return scan.moments
 
 
@@ -557,10 +579,19 @@ def cmd_kills(args) -> int:
         print(f"  计数区域  x {r.x:.4f}  y {r.y:.4f}  w {r.w:.4f}  h {r.h:.4f}")
         print(f"  扫描      {scan.frames} 帧 @{args.fps:g}fps，读到 {scan.reads} 帧"
               f"（{scan.read_ratio:.1%}）")
-        print(f"  击杀      {len(scan.moments)} 次，计数 {scan.moments[0].count}"
+        print(f"  计数变化  {sum(m.change_count for m in scan.moments)} 次 / "
+              f"{len(scan.moments)} 个区间，计数 {scan.moments[0].count}"
               f" → {scan.moments[-1].count}")
-        shown = ", ".join(f"{m.timestamp:.2f}s" for m in scan.moments[:12])
-        print(f"  时刻      {shown}{' …' if len(scan.moments) > 12 else ''}")
+        shown = ", ".join(
+            (
+                f"{m.uncertain_start:.2f}–{m.uncertain_end:.2f}s(待复核)"
+                if m.needs_review and m.uncertain_start is not None
+                and m.uncertain_end is not None
+                else f"{m.timestamp:.2f}s"
+            )
+            for m in scan.moments[:12]
+        )
+        print(f"  时刻/区间 {shown}{' …' if len(scan.moments) > 12 else ''}")
         print("  说明      读的是小剑旁的击杀数（不是顶部 N vs M 比分）")
 
     if args.save:
@@ -706,10 +737,10 @@ def cmd_restyle(args) -> int:
                 print("  比分不可用，保留播报锚点", file=sys.stderr)
             elif args.anchors == "score":
                 events = marks_to_events(marks)
-                note = f"比分（{len(marks)} 次击杀）"
+                note = f"比分（{sum(mark.change_count for mark in marks)} 次变化）"
             else:
                 merged = merge_anchors(events, marks)
-                note = f"播报 {len(events)} + 比分 {len(marks)} → {len(merged)} 个锚点"
+                note = f"播报 {len(events)} + 比分 {sum(mark.change_count for mark in marks)} 次变化 → {len(merged)} 个锚点"
                 events = merged
         # 用户指定的主锚点：个人击杀计数（小剑旁数字）每次 +1 就是一次击杀，
         # 直接以该时刻为中心向左右各取固定时长，不再走运动窗口/评分筛选。
@@ -723,11 +754,20 @@ def cmd_restyle(args) -> int:
                 print("强制个人击杀计数锚点失败，不静默降级", file=sys.stderr)
                 return 2
             events = moments_to_events(moments)
-            note = f"个人击杀计数（{len(moments)} 次，左{args.kill_pre}s/右{args.kill_post}s）"
+            note = f"个人击杀计数（{sum(m.change_count for m in moments)} 次变化，"
+            note += f"{len(moments)} 个区间，左{args.kill_pre}s/右{args.kill_post}s）"
             target_path = Path(video)
             for moment in moments:
-                start = max(0.0, round(moment.timestamp - args.kill_pre, 3))
-                end = round(moment.timestamp + args.kill_post, 3)
+                moment_start = (
+                    moment.uncertain_start
+                    if moment.uncertain_start is not None else moment.timestamp
+                )
+                moment_end = (
+                    moment.uncertain_end
+                    if moment.uncertain_end is not None else moment.timestamp
+                )
+                start = max(0.0, round(moment_start - args.kill_pre, 3))
+                end = round(moment_end + args.kill_post, 3)
                 kill_spans.append(SourceSpan(target_path, start, end))
         anchor_notes.append(f"{Path(video).name}: {note}")
 
@@ -1066,7 +1106,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    ensure_ffmpeg()
+    # 云端沙箱可能没有 FFmpeg：此时仍然要把 Web 界面起起来，
+    # 让用户能看引导、登录、浏览预设；只有真正提交剪辑时才会报错。
+    if getattr(args, "func", None) is cmd_web:
+        try:
+            ensure_ffmpeg()
+        except ProbeError as exc:
+            print(f"警告：{exc}\n剪辑与导出功能将不可用，其余界面正常。", file=sys.stderr)
+    else:
+        ensure_ffmpeg()
     started = time.perf_counter()
     try:
         code = args.func(args)

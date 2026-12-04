@@ -6,7 +6,7 @@
 实测一段 12 分钟观战录像，OCR 只读到 HUD 数字与「击败」提示，播报一个都没有，
 整段只检出 2 段高光（9.8 秒）——等于失效。
 
-观战画面里稳定存在的是顶部比分 `N vs M`：每次击杀必变，帧率足够时能定位到 0.5 秒内。
+观战画面里稳定存在的是顶部比分 `N vs M`：计数变化可作事件证据；采样间隔内的多次变化无法分别定位，必须保留不确定区间。
 所以把它作为第二套锚点。
 
 必须说清楚的限制
@@ -104,18 +104,29 @@ class ScoreRect:
 
 @dataclass(frozen=True)
 class KillMark:
-    """一次击杀。时间精度受采样帧率限制（2fps ≈ ±0.25s）。"""
+    """比分变化；多个人头的单次跳变保留为不确定区间。"""
 
     timestamp: float
     side: str  # left / right / both / unknown
     score: tuple[int, int]
+    change_count: int = 1
+    uncertain_start: float | None = None
+    uncertain_end: float | None = None
+    needs_review: bool = False
 
     def as_dict(self) -> dict:
-        return {
+        data = {
             "timestamp": round(self.timestamp, 2),
             "side": self.side,
             "score": list(self.score),
+            "change_count": self.change_count,
+            "needs_review": self.needs_review,
         }
+        if self.uncertain_start is not None:
+            data["uncertain_start"] = round(self.uncertain_start, 2)
+        if self.uncertain_end is not None:
+            data["uncertain_end"] = round(self.uncertain_end, 2)
+        return data
 
 
 def parse_score(text: str) -> tuple[int, int] | None:
@@ -208,7 +219,7 @@ class ScoreScan:
             "frames": self.frames,
             "reads": self.reads,
             "read_ratio": self.read_ratio,
-            "kill_count": len(self.marks),
+            "kill_count": sum(mark.change_count for mark in self.marks),
             "kills": [m.as_dict() for m in self.marks],
         }
 
@@ -255,12 +266,22 @@ def diff_scores(
             baseline = (score[0], score[1], ts)
             continue
 
-        # 一帧里可能同时涨两个人头（团战），按时间均匀铺开，
-        # 否则两个击杀会挤在同一秒，后面的窗口合并会误判成一次
+        # 一次采样间隔里可能增加多个人头，但无法知道各自精确时刻。
         side = "left" if d_left and not d_right else "right" if d_right and not d_left else "both"
-        for k in range(delta):
-            t = prev_t + (ts - prev_t) * (k + 1) / delta
-            marks.append(KillMark(round(t, 2), side, score))
+        if delta == 1:
+            marks.append(KillMark(ts, side, score))
+        else:
+            marks.append(
+                KillMark(
+                    timestamp=round((prev_t + ts) / 2.0, 2),
+                    side=side,
+                    score=score,
+                    change_count=delta,
+                    uncertain_start=prev_t,
+                    uncertain_end=ts,
+                    needs_review=True,
+                )
+            )
         peak = (score[0], score[1])
         baseline = (score[0], score[1], ts)
 
@@ -331,11 +352,23 @@ def marks_to_events(marks: list[KillMark], *, tier: int = 1) -> list[Event]:
             Event(
                 timestamp=mark.timestamp,
                 event_type="kill",
-                label="击杀",
+                label=(
+                    "击杀"
+                    if mark.change_count == 1
+                    else f"比分变化 +{mark.change_count}"
+                ),
                 tier=tier,
                 confidence=0.9,
                 raw_text=f"{mark.score[0]}vs{mark.score[1]}",
                 frame_index=int(mark.timestamp * 30),
+                end_timestamp=(
+                    mark.uncertain_end if mark.uncertain_end is not None else mark.timestamp
+                ),
+                needs_review=mark.needs_review,
+                anchor_source="score",
+                change_count=mark.change_count,
+                uncertain_start=mark.uncertain_start,
+                uncertain_end=mark.uncertain_end,
             )
         )
     return events
@@ -384,6 +417,18 @@ def load_marks(path: str | Path) -> list[KillMark]:
 
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     return [
-        KillMark(float(m["timestamp"]), str(m["side"]), tuple(m["score"]))  # type: ignore[arg-type]
+        KillMark(
+            timestamp=float(m["timestamp"]),
+            side=str(m.get("side", "unknown")),
+            score=tuple(int(value) for value in m["score"]),
+            change_count=int(m.get("change_count", 1)),
+            uncertain_start=(
+                float(m["uncertain_start"]) if m.get("uncertain_start") is not None else None
+            ),
+            uncertain_end=(
+                float(m["uncertain_end"]) if m.get("uncertain_end") is not None else None
+            ),
+            needs_review=bool(m.get("needs_review", False)),
+        )
         for m in raw.get("kills", [])
     ]

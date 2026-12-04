@@ -46,14 +46,20 @@ def rendered(detected, tmp_path_factory):
 def test_plan_count_matches_events(detected):
     _video, events, duration = detected
     plans = plan_clips(events, ClipConfig(**FAST), duration)
-    assert len(plans) == len(events) == 3
+    assert len(events) == 3
+    assert len(plans) == 2
+    assert sum(len(plan.source_events) for plan in plans) == len(events)
 
 
 def test_segments_created(rendered):
-    assert len(rendered.segments) == 3
+    assert len(rendered.segments) == 2
     for segment in rendered.segments:
         assert segment.path.exists()
         assert segment.path.stat().st_size > 1000
+    serialized = rendered.as_dict()["segments"]
+    assert [segment["clip_id"] for segment in serialized] == ["segment_000", "segment_001"]
+    assert [segment["output_start"] for segment in serialized] == [0.0, serialized[0]["output_end"]]
+    assert sum(len(segment["source_events"]) for segment in serialized) == 3
 
 
 def test_boundaries_within_tolerance(rendered):
@@ -91,15 +97,15 @@ def test_no_concat_leaves_segments_only(detected, tmp_path_factory):
     out = tmp_path_factory.mktemp("clips_noconcat")
     result = render(video, events, ClipConfig(**FAST), out, concat=False)
     assert result.output_path is None
-    assert len(result.segments) == 3
+    assert len(result.segments) == 2
     assert not (Path(out) / "highlights.mp4").exists()
 
 
 def test_cut_position_matches_content(detected, tmp_path_factory):
     """切点准确性不能只看时长：切出来的片子里，事件应出现在预期位置。
 
-    二连击破在源视频 3.0s。用 pre=1.0/post=1.5 裁出 2.0~4.5s，
-    则该事件在片段内应落在 1.0s 附近。对片段重新跑识别来验证。
+    合成播报在源视频 3.0s。以 1.5s 滞后补偿、pre=1.0/post=1.5，
+    预期裁出 0.5~4.5s；片段内仍应能重新识别播报。
     """
     video, events, _ = detected
     target = [e for e in events if e.event_type == "triple_kill"]
@@ -110,7 +116,8 @@ def test_cut_position_matches_content(detected, tmp_path_factory):
     result = render(video, target, cfg, out, concat=False)
 
     segment = result.segments[0]
-    assert segment.plan.start == pytest.approx(2.0, abs=0.01)
+    assert segment.plan.start == pytest.approx(0.5, abs=0.01)
+    assert segment.plan.anchor_time == pytest.approx(1.5, abs=0.01)
 
     recheck = analyze(segment.path, load_pipeline_config(), output_dir=out / "recheck")
     assert recheck.events, "片段内应仍能识别到事件"

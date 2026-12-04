@@ -59,3 +59,4 @@ web_runs/
 
 # 交接资料包（文档 + 截图 + ZIP，不入库）
 handoff/
+deploy/

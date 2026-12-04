@@ -81,13 +81,27 @@ class KillRect:
 
 @dataclass(frozen=True)
 class KillMoment:
-    """一次个人击杀。时间精度受采样帧率限制（2fps ≈ ±0.25s）。"""
+    """个人击杀计数变化；multi-count 跳变只记录一个不确定区间。"""
 
     timestamp: float
     count: int
+    change_count: int = 1
+    uncertain_start: float | None = None
+    uncertain_end: float | None = None
+    needs_review: bool = False
 
     def as_dict(self) -> dict:
-        return {"timestamp": round(self.timestamp, 2), "count": self.count}
+        data = {
+            "timestamp": round(self.timestamp, 2),
+            "count": self.count,
+            "change_count": self.change_count,
+            "needs_review": self.needs_review,
+        }
+        if self.uncertain_start is not None:
+            data["uncertain_start"] = round(self.uncertain_start, 2)
+        if self.uncertain_end is not None:
+            data["uncertain_end"] = round(self.uncertain_end, 2)
+        return data
 
 
 @dataclass(frozen=True)
@@ -108,7 +122,7 @@ class KillCounterScan:
             "frames": self.frames,
             "reads": self.reads,
             "read_ratio": self.read_ratio,
-            "kill_count": len(self.moments),
+            "kill_count": sum(moment.change_count for moment in self.moments),
             "kills": [m.as_dict() for m in self.moments],
         }
 
@@ -118,7 +132,9 @@ def parse_kill_count(text: str) -> int | None:
     if not text:
         return None
     cleaned = re.sub(r"\s+", "", text)
-    match = re.search(r"\d{1,2}", cleaned)
+    # In this digits-only HUD crop, OCR commonly mistakes the zero glyph for O.
+    normalized = cleaned.translate(str.maketrans({"O": "0", "o": "0"}))
+    match = re.search(r"\d{1,2}", normalized)
     return int(match.group()) if match else None
 
 
@@ -146,7 +162,7 @@ def diff_counts(
     """从 `(时间戳, 击杀数或 None)` 序列里提取递增时刻。纯函数。
 
     单调性约束：击杀数只增不减；回退（回放拖动/误读）重置基线但不回退峰值。
-    一帧里涨多个人头时按时间均匀铺开，避免几个击杀挤在同一秒。
+    一次读取中涨多个人头时保留真实时间区间，不伪造每颗击杀的精确时刻。
     """
     moments: list[KillMoment] = []
     prev: tuple[int, float] | None = None
@@ -169,9 +185,19 @@ def diff_counts(
             prev = (value, ts)  # 误读，峰值不动
             continue
         prev_t = prev[1]
-        for k in range(delta):
-            t = prev_t + (ts - prev_t) * (k + 1) / delta
-            moments.append(KillMoment(round(t, 2), value))
+        if delta == 1:
+            moments.append(KillMoment(ts, value))
+        else:
+            moments.append(
+                KillMoment(
+                    timestamp=round((prev_t + ts) / 2.0, 2),
+                    count=value,
+                    change_count=delta,
+                    uncertain_start=prev_t,
+                    uncertain_end=ts,
+                    needs_review=True,
+                )
+            )
         peak = value
         prev = (value, ts)
     return moments
@@ -204,14 +230,17 @@ def scan_kill_counter(
 
     moments = diff_counts(list(readings()))
     if frames and reads / frames < min_read_ratio:
+        rect_detail = ", ".join(f"{value:.4f}" for value in (box.x, box.y, box.w, box.h))
         raise KillCounterError(
-            f"击杀计数读取率只有 {reads / frames:.0%}（{reads}/{frames}），"
-            "可能不是该 HUD 布局，或计数被面板遮挡。用 --rect 手动指定。"
+            f"个人击杀计数 OCR 读取率只有 {reads / frames:.0%}（{reads}/{frames} 帧）。"
+            f"扫描框是右上角小剑旁的个人计数区域（归一化 ROI x,y,w,h={rect_detail}）；"
+            "这表示该框中的数字未能可靠读出，不是视频格式错误。"
+            "请核对录屏中的 HUD 位置、画面比例和数字清晰度。"
         )
     if not moments:
         raise KillCounterError(
-            f"从头到尾击杀数没有变化（读取率 {reads}/{frames}），"
-            "这段素材可能没有击杀。"
+            f"已能读取个人击杀计数，但扫描期间未检测到计数变化（读取率 {reads}/{frames} 帧）；"
+            "没有可用的击杀时刻。请确认计数在这段录屏中确实增长。"
         )
     return KillCounterScan(rect=box, moments=moments, frames=frames, reads=reads)
 
@@ -222,11 +251,26 @@ def moments_to_events(moments: list[KillMoment]) -> list[Event]:
         Event(
             timestamp=m.timestamp,
             event_type="kill",
-            label="击杀",
+            label=(
+                f"个人击杀计数 K{m.count}"
+                if m.change_count == 1
+                else f"个人击杀计数变化 +{m.change_count}"
+            ),
             tier=1,
             confidence=0.95,
-            raw_text=f"K{m.count}",
+            raw_text=(
+                f"K{m.count}" if m.change_count == 1
+                else f"K{m.count} (+{m.change_count} in uncertain interval)"
+            ),
             frame_index=int(m.timestamp * 30),
+            end_timestamp=(
+                m.uncertain_end if m.uncertain_end is not None else m.timestamp
+            ),
+            needs_review=m.needs_review,
+            anchor_source="kills",
+            change_count=m.change_count,
+            uncertain_start=m.uncertain_start,
+            uncertain_end=m.uncertain_end,
         )
         for m in moments
     ]
@@ -236,6 +280,17 @@ def load_moments(path: str | Path) -> list[KillMoment]:
     """从 `kingclip kills --save` 的 JSON 读回击杀时刻。"""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     return [
-        KillMoment(float(m["timestamp"]), int(m["count"]))
+        KillMoment(
+            timestamp=float(m["timestamp"]),
+            count=int(m["count"]),
+            change_count=int(m.get("change_count", 1)),
+            uncertain_start=(
+                float(m["uncertain_start"]) if m.get("uncertain_start") is not None else None
+            ),
+            uncertain_end=(
+                float(m["uncertain_end"]) if m.get("uncertain_end") is not None else None
+            ),
+            needs_review=bool(m.get("needs_review", False)),
+        )
         for m in raw.get("kills", [])
     ]
