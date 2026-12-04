@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=roughcut-editor-1" />
+<link rel="stylesheet" href="/style.css?v=roughcut-editor-3" />
 </head>
 <body>
 <header class="topbar">
@@ -252,6 +252,20 @@
         <strong>时间轴</strong>
         <span id="fine-clip-count">0 个片段</span>
       </div>
+      <div class="fine-trim-control" id="fine-trim-control">
+        <div class="fine-trim-head">
+          <strong id="trim-clip-name">选择一个片段</strong>
+          <span>拖动两侧把手裁切</span>
+        </div>
+        <div class="fine-trim-times"><span id="trim-in-time">入点 00:00.0</span><span id="trim-out-time">出点 00:00.0</span></div>
+        <div class="fine-trim-track" id="trim-track" aria-label="拖动把手设置裁切范围">
+          <div class="fine-trim-selection" id="trim-selection"></div>
+          <div class="fine-trim-playhead" id="trim-playhead-marker"></div>
+          <button class="fine-trim-handle" id="trim-in-handle" type="button" role="slider" aria-label="裁切入点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
+          <button class="fine-trim-handle" id="trim-out-handle" type="button" role="slider" aria-label="裁切出点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
+        </div>
+        <div class="fine-trim-scale"><span>片段起点</span><span id="trim-source-duration">00:00.0</span></div>
+      </div>
       <div class="fine-ruler" aria-hidden="true"><span>00:00</span><span>片段顺序即成片顺序</span><span id="fine-total-time">00:00</span></div>
       <div class="fine-track" id="fine-track"></div>
       <div class="fine-empty hidden" id="fine-empty">
@@ -264,11 +278,12 @@
       <div class="fine-tool-heading"><strong id="fine-tool-title">裁切</strong><span>仅存页面草稿 · 不重绘成片</span></div>
       <div class="fine-tool-content" id="fine-tool-content">
         <div class="fine-tool-pane" data-pane="trim">
+          <p>也可以拖动时间轴两侧把手；下方滑块用于精细调整。</p>
           <label>入点 <output id="trim-in-label">0.0 秒</output><input id="trim-in" type="range" min="0" max="1" step="0.1" value="0" /></label>
           <label>出点 <output id="trim-out-label">1.0 秒</output><input id="trim-out" type="range" min="0" max="1" step="0.1" value="1" /></label>
         </div>
         <div class="fine-tool-pane hidden" data-pane="split">
-          <p>把播放头移到片段内，再切开当前片段。</p>
+          <p>拖动预览下方播放头定位切点，时间轴上的竖线会同步移动。</p>
           <button class="fine-tool-action" id="split-current" type="button">在播放头分割</button>
         </div>
         <div class="fine-tool-pane hidden" data-pane="order">
@@ -329,6 +344,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=roughcut-editor-1"></script>
+<script src="/app.js?v=roughcut-editor-3"></script>
 </body>
 </html>

@@ -460,6 +460,7 @@ function enterFineEditor() {
         label: clip.label || `高光片段 ${index + 1}`,
         video: clip.video || "",
         outputStart: Number(clip.output_start),
+        sourceDuration: length,
         inPoint: 0,
         outPoint: length,
         speed: 1,
@@ -544,6 +545,82 @@ function renderFineTimeline() {
   $("clip-left").disabled = index <= 0;
   $("clip-right").disabled = index < 0 || index >= state.editorClips.length - 1;
   $("clip-delete").disabled = index < 0;
+  updateTrimVisual();
+}
+
+function updateTrimVisual() {
+  const clip = activeEditorClip();
+  const trimControl = $("fine-trim-control");
+  const inHandle = $("trim-in-handle");
+  const outHandle = $("trim-out-handle");
+  if (!clip) {
+    trimControl.classList.add("hidden");
+    $("trim-clip-name").textContent = "选择一个片段";
+    inHandle.disabled = true;
+    outHandle.disabled = true;
+    $("trim-in").disabled = true;
+    $("trim-out").disabled = true;
+    return;
+  }
+  trimControl.classList.remove("hidden");
+  trimControl.classList.remove("disabled");
+  inHandle.disabled = false;
+  outHandle.disabled = false;
+  $("trim-clip-name").textContent = clip.label;
+  const duration = Math.max(0.1, clip.sourceDuration);
+  const startPercent = Math.min(100, clip.inPoint / duration * 100);
+  const endPercent = Math.min(100, clip.outPoint / duration * 100);
+  const playhead = Math.min(
+    clip.outPoint,
+    clip.inPoint + Number($("editor-playhead").value || 0),
+  );
+  $("trim-selection").style.left = `${startPercent}%`;
+  $("trim-selection").style.width = `${Math.max(0, endPercent - startPercent)}%`;
+  inHandle.style.left = `${startPercent}%`;
+  outHandle.style.left = `${endPercent}%`;
+  $("trim-playhead-marker").style.left = `${Math.min(100, playhead / duration * 100)}%`;
+  $("trim-in-time").textContent = `入点 ${fmtTime(clip.inPoint)}.${Math.floor(clip.inPoint % 1 * 10)}`;
+  $("trim-out-time").textContent = `出点 ${fmtTime(clip.outPoint)}.${Math.floor(clip.outPoint % 1 * 10)}`;
+  $("trim-source-duration").textContent =
+    `${fmtTime(duration)}.${Math.floor(duration % 1 * 10)}`;
+  $("trim-in").disabled = false;
+  $("trim-out").disabled = false;
+  $("trim-in").max = Math.max(0, clip.outPoint - 0.1);
+  $("trim-out").min = clip.inPoint + 0.1;
+  $("trim-out").max = duration;
+  $("trim-in-handle").setAttribute("aria-valuemax", String(clip.outPoint - 0.1));
+  $("trim-in-handle").setAttribute("aria-valuenow", String(clip.inPoint));
+  $("trim-out-handle").setAttribute("aria-valuemin", String(clip.inPoint + 0.1));
+  $("trim-out-handle").setAttribute("aria-valuemax", String(duration));
+  $("trim-out-handle").setAttribute("aria-valuenow", String(clip.outPoint));
+}
+
+function setTrimBoundary(handle, requestedValue) {
+  const clip = activeEditorClip();
+  if (!clip) return;
+  const step = 0.1;
+  const roundedValue = Math.round(Number(requestedValue) / step) * step;
+  if (!Number.isFinite(roundedValue)) return;
+  if (handle === "in") {
+    clip.inPoint = Math.max(0, Math.min(roundedValue, clip.outPoint - step));
+  } else {
+    clip.outPoint = Math.min(
+      clip.sourceDuration,
+      Math.max(roundedValue, clip.inPoint + step),
+    );
+  }
+  $("trim-in").value = clip.inPoint;
+  $("trim-out").value = clip.outPoint;
+  $("trim-in-label").textContent = `${clip.inPoint.toFixed(1)} 秒`;
+  $("trim-out-label").textContent = `${clip.outPoint.toFixed(1)} 秒`;
+  $("editor-playhead").max = clipLength(clip);
+  $("editor-playhead").value = Math.min(
+    Number($("editor-playhead").value || 0),
+    clipLength(clip),
+  );
+  setEditorStatus("裁切范围已更新到本页草稿；尚未保存或重新渲染。");
+  renderFineTimeline();
+  updateFineControls();
 }
 
 function updateFineControls() {
@@ -556,20 +633,27 @@ function updateFineControls() {
     ["trim-in", "trim-out", "editor-playhead", "split-current"].forEach((id) => {
       $(id).disabled = true;
     });
+    updateTrimVisual();
     return;
   }
-  $("trim-in").disabled = false;
-  $("trim-out").disabled = false;
   $("split-current").disabled = false;
-  $("trim-in").max = clip.outPoint;
+  $("trim-in").min = 0;
+  $("trim-in").max = Math.max(0, clip.outPoint - 0.1);
   $("trim-in").value = clip.inPoint;
-  $("trim-out").max = clip.outPoint;
+  $("trim-out").min = clip.inPoint + 0.1;
+  $("trim-out").max = clip.sourceDuration;
   $("trim-out").value = clip.outPoint;
   $("trim-in-label").textContent = `${clip.inPoint.toFixed(1)} 秒`;
   $("trim-out-label").textContent = `${clip.outPoint.toFixed(1)} 秒`;
   $("editor-playhead").disabled = false;
   $("editor-playhead").max = clipLength(clip);
-  $("editor-playhead").value = 0;
+  $("editor-playhead").value = Math.min(
+    Number($("editor-playhead").value || 0),
+    clipLength(clip),
+  );
+  $("split-current").disabled =
+    Number($("editor-playhead").value) <= 0.1 ||
+    Number($("editor-playhead").value) >= clipLength(clip) - 0.1;
   document.querySelectorAll("[data-fine-speed]").forEach((button) => {
     button.classList.toggle("selected", Number(button.dataset.fineSpeed) === clip.speed);
   });
@@ -579,6 +663,7 @@ function updateFineControls() {
   document.querySelectorAll("[data-fine-transition]").forEach((button) => {
     button.classList.toggle("selected", button.dataset.fineTransition === clip.transition);
   });
+  updateTrimVisual();
 }
 
 function setEditorStatus(message) {
@@ -614,26 +699,71 @@ $("editor-playhead").addEventListener("input", (event) => {
   const localTime = Number(event.target.value);
   editorVideo.currentTime = clip.outputStart + clip.inPoint + localTime;
   showEditorTime(editorVideo.currentTime);
+  $("split-current").disabled =
+    localTime <= 0.1 || localTime >= clipLength(clip) - 0.1;
+  updateTrimVisual();
 });
-$("trim-in").addEventListener("input", (event) => {
+$("trim-in").addEventListener("input", (event) => setTrimBoundary("in", event.target.value));
+$("trim-out").addEventListener("input", (event) => setTrimBoundary("out", event.target.value));
+
+let activeTrimHandle = null;
+let activeTrimPointerId = null;
+const trimTrack = $("trim-track");
+function setPlayheadAtTrimPosition(clientX) {
   const clip = activeEditorClip();
   if (!clip) return;
-  clip.inPoint = Math.min(Number(event.target.value), clip.outPoint - 0.1);
-  event.target.value = clip.inPoint;
-  $("trim-in-label").textContent = `${clip.inPoint.toFixed(1)} 秒`;
-  $("editor-playhead").max = clipLength(clip);
-  setEditorStatus("裁切范围已更新到本页草稿；尚未保存或重新渲染。");
-  renderFineTimeline();
-});
-$("trim-out").addEventListener("input", (event) => {
+  const rect = trimTrack.getBoundingClientRect();
+  if (!rect.width) return;
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const clipTime = ratio * clip.sourceDuration;
+  const playhead = Math.max(
+    0,
+    Math.min(clipLength(clip), clipTime - clip.inPoint),
+  );
+  $("editor-playhead").value = playhead;
+  $("editor-playhead").dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+window.addEventListener("pointermove", (event) => {
+  if (!activeTrimHandle || event.pointerId !== activeTrimPointerId) return;
   const clip = activeEditorClip();
-  if (!clip) return;
-  clip.outPoint = Math.max(Number(event.target.value), clip.inPoint + 0.1);
-  event.target.value = clip.outPoint;
-  $("trim-out-label").textContent = `${clip.outPoint.toFixed(1)} 秒`;
-  $("editor-playhead").max = clipLength(clip);
-  setEditorStatus("裁切范围已更新到本页草稿；尚未保存或重新渲染。");
-  renderFineTimeline();
+  const rect = trimTrack.getBoundingClientRect();
+  if (!clip || !rect.width) return;
+  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  setTrimBoundary(activeTrimHandle, ratio * clip.sourceDuration);
+});
+function endTrimDrag(event) {
+  if (event.pointerId !== activeTrimPointerId) return;
+  activeTrimHandle = null;
+  activeTrimPointerId = null;
+}
+window.addEventListener("pointerup", endTrimDrag);
+window.addEventListener("pointercancel", endTrimDrag);
+
+for (const [handle, element] of [
+  ["in", $("trim-in-handle")],
+  ["out", $("trim-out-handle")],
+]) {
+  element.addEventListener("pointerdown", (event) => {
+    if (element.disabled) return;
+    event.preventDefault();
+    activeTrimHandle = handle;
+    activeTrimPointerId = event.pointerId;
+  });
+  element.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    const clip = activeEditorClip();
+    if (!clip) return;
+    const current = handle === "in" ? clip.inPoint : clip.outPoint;
+    const step = event.shiftKey ? 1 : 0.1;
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    setTrimBoundary(handle, current + direction * step);
+  });
+}
+trimTrack.addEventListener("click", (event) => {
+  if (event.target.closest(".fine-trim-handle")) return;
+  setPlayheadAtTrimPosition(event.clientX);
 });
 $("split-current").addEventListener("click", () => {
   const clip = activeEditorClip();
@@ -653,6 +783,7 @@ $("split-current").addEventListener("click", () => {
   clip.outPoint = splitAt;
   state.editorClips.splice(index + 1, 0, right);
   state.selectedEditorClipId = right.id;
+  $("editor-playhead").value = "0";
   setEditorStatus("已在播放头处分割本次粗剪片段；改动仅暂存于页面。");
   renderFineEditor();
 });

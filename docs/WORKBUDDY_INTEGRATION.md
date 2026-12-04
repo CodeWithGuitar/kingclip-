@@ -38,6 +38,8 @@ The product prototype communicates a 30-day media-retention policy. The backend 
 
 Initialize the editor from a completed auto-clip job, not from an unrelated empty project. Only show the precision-edit entry when the job has `status=done`, a real output, and one or more clips. For example, expose an editor document initializer keyed by the job (`POST /api/v1/jobs/{job_id}/edit` or an equivalent project-scoped operation), mapping each rough-cut clip to its source media and preserving the auto-clip order and output bounds. Failed jobs and successful jobs with no clips must not expose the entry point; if a sample is shown in an empty editor state, label it as a prototype sample and never mix it into the job's actual clip list.
 
+The mobile editor presents the selected clip's in/out handles directly on its trim rail and the playhead on that same time scale. Tapping the rail seeks within the selected clip; splitting is enabled only for an interior playhead position. Keep the precise in/out values and the split ranges tied to the same source-media time base.
+
 Persist the editor state independently from the existing local `Job` object:
 
 - `GET /api/v1/projects/{project_id}/edit` — load the latest versioned edit document.

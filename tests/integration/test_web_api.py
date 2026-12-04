@@ -53,7 +53,7 @@ def test_index_page_served(client):
     assert "观战用这个" not in resp.text
     assert "自己打的录屏用这个" not in resp.text
     assert "error-hint" in resp.text
-    assert 'src="/app.js?v=roughcut-editor-1"' in resp.text
+    assert 'src="/app.js?v=roughcut-editor-3"' in resp.text
     assert "library-view" in resp.text
     assert "editor-view" in resp.text
     assert 'data-view="editor-view"' not in resp.text
@@ -62,15 +62,19 @@ def test_index_page_served(client):
     assert "data-open-editor" not in resp.text
     assert 'id="editor-source"' in resp.text
     assert "Prototype sample · 非本次结果" in resp.text
+    assert 'id="trim-in-handle"' in resp.text
+    assert 'id="trim-out-handle"' in resp.text
+    assert "拖动两侧把手裁切" in resp.text
+    assert "竖线会同步移动" in resp.text
     assert "30 天" in resp.text
     assert "示例数据" in resp.text
     assert "OAuth 待 Workbuddy 接入" in resp.text
     assert "导出成片" in resp.text
-    assert 'href="/style.css?v=roughcut-editor-1"' in resp.text
+    assert 'href="/style.css?v=roughcut-editor-3"' in resp.text
 
 
 def test_result_launched_editor_script_is_served(client):
-    response = client.get("/app.js?v=roughcut-editor-1")
+    response = client.get("/app.js?v=roughcut-editor-3")
     assert response.status_code == 200
     assert "selectWorkspaceView" in response.text
     assert "enterFineEditor" in response.text
@@ -78,19 +82,27 @@ def test_result_launched_editor_script_is_served(client):
     assert 'job.status === "done" && job.has_output' in response.text
     assert "clip.output_end" in response.text
     assert "split-current" in response.text
+    assert "setTrimBoundary" in response.text
+    assert "setPlayheadAtTrimPosition" in response.text
+    assert "activeTrimHandle" in response.text
+    assert 'trimControl.classList.add("hidden")' in response.text
+    assert "localTime <= 0.1" in response.text
+    assert "Number($(\"editor-playhead\").value || 0)" in response.text
     assert "state.editorClips" in response.text
     assert "showDemoToast" in response.text
     assert "尚未保存或重新渲染" in response.text
 
 
 def test_roughcut_editor_styles_include_mobile_timeline_controls(client):
-    response = client.get("/style.css?v=roughcut-editor-1")
+    response = client.get("/style.css?v=roughcut-editor-3")
     assert response.status_code == 200
     assert "appearance: none" in response.text
     assert "min-height: 44px" in response.text
     assert ".fine-segment.selected" in response.text
     assert ".fine-toolbar" in response.text
     assert ".editing-mode .workspace-nav" in response.text
+    assert ".fine-trim-handle" in response.text
+    assert "touch-action: none" in response.text
 
 
 def test_unknown_job_returns_404(client):

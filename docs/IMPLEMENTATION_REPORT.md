@@ -122,3 +122,21 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** The browser interaction fixture was explicitly labeled `Prototype sample` and was not a real generated result; no representative gameplay video or physical phone was tested. The editor's save/export and rendering/re-rendering remain unimplemented pending Workbuddy.
 
 **Rollback:** Revert the dedicated result-launched editor checkpoint; the existing local auto-clip and SaaS sign-in/library prototype remain separate.
+
+## Fine trim and split interaction follow-up (2026-12-04)
+
+**Reference:** Checked 快影's official App Store listing, which describes video split and crop as core editing tools. The public listing did not provide enough detail to verify its exact gesture behavior; this update uses familiar mobile-editor affordances (selected clip, direct in/out handles, visible playhead, interior split) without copying app code or assets.
+
+**Changes:** Added a dedicated trim rail for the selected rough-cut clip. The in/out handles are directly draggable, expose keyboard-accessible slider semantics, and stay synchronized with precise adjustment sliders. Tapping the rail moves the playhead; a white marker shows the cut position. Split is disabled at either edge and splits only at a valid interior time. Fixed tool selection resetting the playhead, which could discard the desired split point. Edit changes remain page-local and do not alter or re-render the source rough-cut video.
+
+**Validation:**
+- `.\.venv\Scripts\python.exe -m pytest tests\integration\test_web_api.py tests\unit\test_web_api_reliability.py --basetemp C:\Temp\kingclip-trim-focused -q` — 19 passed.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-trim-full-retry -q` — full regression suite passed (430 tests). One earlier full-suite run hit a transient Windows `WinError 5` while replacing a job-state file; the failing integration test passed in isolation and the complete rerun passed.
+- `.\.venv\Scripts\ruff.exe check src tests web` — passed.
+- Browser interaction checks at 360px, 390px, and 430px CSS viewport widths: no horizontal overflow; minimum visible control height 44px. At 390px, pointer-dragged in/out handles reached 0.8s/3.2s and rendered at 20%/80%; keyboard adjustment changed the in-point by 0.1s; rail tap placed the playhead at the expected 1.1s; switching tools preserved that position; a valid interior split created two clips while an edge split remained disabled. Deleting the final draft clip hid the trim rail and retained the explicitly labeled prototype empty state.
+- Refreshed 8018 browser preview; editor loaded the new bundle, showed the trim rail and handles against a clearly labeled prototype sample, and `/api/health` returned HTTP 200.
+- `git diff --check` — passed.
+
+**Not validated:** No live KuaYing app session or real gameplay video was available for direct side-by-side validation. Save/export and re-render remain pending Workbuddy.
+
+**Rollback:** Revert this focused trim/split interaction checkpoint; retain the result-launched editor flow.

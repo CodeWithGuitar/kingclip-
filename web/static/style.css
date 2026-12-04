@@ -609,6 +609,46 @@ body.prototype-mode footer { padding-bottom: 32px; }
 .fine-timeline-head span,
 .fine-ruler { color: var(--muted); font-size: 10px; }
 .fine-ruler { margin-top: 8px; padding-bottom: 5px; border-bottom: 1px solid #303744; }
+.fine-trim-control {
+  margin: 9px 0 7px; padding: 10px 9px; border: 1px solid #303744; border-radius: 10px;
+  background: #0e1218;
+}
+.fine-trim-control.disabled { opacity: .5; }
+.fine-trim-head,
+.fine-trim-times,
+.fine-trim-scale { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fine-trim-head strong { overflow: hidden; color: var(--text); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.fine-trim-head span,
+.fine-trim-scale { color: var(--muted); font-size: 9px; }
+.fine-trim-times { margin: 8px 0 4px; color: var(--gold); font-size: 10px; font-variant-numeric: tabular-nums; }
+.fine-trim-track {
+  position: relative; height: 46px; margin: 0 12px; overflow: visible;
+  border: 1px solid #343c49; border-radius: 8px;
+  background: repeating-linear-gradient(90deg, #1d242e 0, #1d242e 9px, #171d26 9px, #171d26 18px);
+  touch-action: pan-y; cursor: crosshair;
+}
+.fine-trim-selection {
+  position: absolute; top: 0; bottom: 0; z-index: 1;
+  border-top: 2px solid var(--gold); border-bottom: 2px solid var(--gold);
+  background: rgb(245 196 81 / 17%); pointer-events: none;
+}
+.fine-trim-playhead {
+  position: absolute; top: -4px; bottom: -4px; z-index: 3; width: 2px;
+  background: #fff; box-shadow: 0 0 5px #000; pointer-events: none;
+}
+.fine-trim-handle {
+  position: absolute; top: 50%; z-index: 4; width: 24px; min-width: 24px; height: 48px;
+  padding: 0; border: 1px solid #ffe3a0; border-radius: 7px;
+  background: linear-gradient(180deg, #f8d77f, #bc8e2d); box-shadow: 0 2px 6px #0008;
+  transform: translate(-50%, -50%); touch-action: none; cursor: ew-resize;
+}
+.fine-trim-handle::after {
+  position: absolute; top: 14px; bottom: 14px; left: 50%; width: 3px;
+  border-right: 1px solid #4d3b16; border-left: 1px solid #4d3b16;
+  content: ""; transform: translateX(-50%);
+}
+.fine-trim-handle:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.fine-trim-scale { margin-top: 5px; font-variant-numeric: tabular-nums; }
 .fine-track {
   display: flex; align-items: stretch; gap: 5px; min-height: 68px; overflow-x: auto;
   padding: 8px 3px; overscroll-behavior-x: contain;

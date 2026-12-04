@@ -2,6 +2,7 @@
 
 ## 2026-12-04
 
+- **精剪裁切/分割：** 在选中片段上增加可拖动的入/出点把手、播放头标记和时间读数；时间轴可直接定位播放头，分割按钮仅在有效切点启用。工具切换不再重置播放头，无片段时隐藏裁切轨道；精细滑块仍可调整，所有更改仍只保存在页面草稿中。更新脚本与样式资源版本以刷新预览缓存。
 - **精剪流程：** 移除顶栏独立编辑器入口；仅在自动粗剪成功且有实际片段时，从结果页进入全屏手机精剪页。编辑器使用本次粗剪结果预览与片段映射，并提供裁切、分割、排序、删除、速度、滤镜和转场操作；页面状态不冒充已保存或已重新渲染。
 - **SaaS frontend prototype:** Add mobile views for sign-in entry, example project/media library with a clearly stated 30-day policy, and a stateful rough-cut timeline editor. OAuth, persistence, uploads, and exports remain marked as pending Workbuddy integration; the existing local auto-clip flow is retained.
 - **Prototype visual polish:** Unify dark native controls, button hierarchy, selected timeline styling, and 44px touch targets; version the stylesheet to invalidate stale browser cache.
