@@ -102,3 +102,23 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** No real OAuth, remote data persistence, file uploads to cloud, retention cleanup, backend timeline storage, or rendering/export integration exists. The sample preview is not a real gameplay video; editor interactions change only page-local prototype state. The browser check is not a physical-device test.
 
 **Rollback:** Revert the focused SaaS frontend prototype commit; keep the local automatic clipping workflow and earlier recognition/diagnostic changes.
+
+## Result-launched mobile fine editor (2026-12-04)
+
+**Scope:** Replace the independent editor-tab prototype with a focused mobile workflow from the completed rough-cut result. Keep the existing auto-clip pipeline, recognition semantics, project-library separation, and export quality unchanged.
+
+**Changes:** Removed the persistent editor tab and library shortcuts. The result card now reveals “进入精剪” only after a completed job has a real output and at least one clip. The dedicated editor view hides the general header/navigation, previews that job's output, and initializes its timeline from the returned clip-to-output ranges. Its compact timeline/tools provide draggable in/out trim ranges, playhead splitting, clip ordering/deletion, speed, filters, and transitions. Back/return controls lead to the result. Edits remain page-local and explicitly unsaved/unrendered; an empty editor draft shows a separately labeled prototype sample rather than inventing a generated clip.
+
+**GitHub UX references:** Reviewed [LibreCuts](https://github.com/tharunbirla/LibreCuts) (MIT) for simple trim/timeline/reorder affordances and [Open Video Editor](https://github.com/devhyper/open-video-editor) (GPL-3.0) for a mobile preview with a compact set of editing controls. Only general interaction patterns informed this design; no source code, assets, or media were copied.
+
+**Validation:**
+- `.\.venv\Scripts\python.exe -m pytest tests\integration\test_web_api.py tests\unit\test_web_api_reliability.py --basetemp C:\Temp\kingclip-result-editor -q` — 19 passed.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-result-editor-full -q` — full regression suite passed (430 tests).
+- `.\.venv\Scripts\ruff.exe check src tests web` and `git diff --check` — passed.
+- Refreshed the 8018 browser preview and exercised synthetic, visibly labeled prototype job data at 360px, 390px, and 430px CSS viewport widths: no horizontal overflow; editor touch controls measured at least 44px; failed/no-clip results hid the entry, while a completed result with real clip ranges exposed it and hid the global navigation.
+- In those browser checks, trim, split, speed, filter, transition, reorder, delete, labeled empty-state sample, and return-to-result interactions all behaved as expected.
+- The refreshed preview's `/api/health` endpoint returned HTTP 200.
+
+**Not validated:** The browser interaction fixture was explicitly labeled `Prototype sample` and was not a real generated result; no representative gameplay video or physical phone was tested. The editor's save/export and rendering/re-rendering remain unimplemented pending Workbuddy.
+
+**Rollback:** Revert the dedicated result-launched editor checkpoint; the existing local auto-clip and SaaS sign-in/library prototype remain separate.

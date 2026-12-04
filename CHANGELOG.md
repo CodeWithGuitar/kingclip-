@@ -2,6 +2,7 @@
 
 ## 2026-12-04
 
+- **精剪流程：** 移除顶栏独立编辑器入口；仅在自动粗剪成功且有实际片段时，从结果页进入全屏手机精剪页。编辑器使用本次粗剪结果预览与片段映射，并提供裁切、分割、排序、删除、速度、滤镜和转场操作；页面状态不冒充已保存或已重新渲染。
 - **SaaS frontend prototype:** Add mobile views for sign-in entry, example project/media library with a clearly stated 30-day policy, and a stateful rough-cut timeline editor. OAuth, persistence, uploads, and exports remain marked as pending Workbuddy integration; the existing local auto-clip flow is retained.
 - **Prototype visual polish:** Unify dark native controls, button hierarchy, selected timeline styling, and 44px touch targets; version the stylesheet to invalidate stale browser cache.
 - Add `docs/WORKBUDDY_INTEGRATION.md` with proposed identity, project/media, retention, edit-document, and export contracts plus acceptance requirements.

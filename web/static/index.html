@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=saas-prototype-2" />
+<link rel="stylesheet" href="/style.css?v=roughcut-editor-1" />
 </head>
 <body>
 <header class="topbar">
@@ -25,7 +25,6 @@
   <nav class="workspace-nav" aria-label="工作区">
     <button class="workspace-tab active" type="button" data-view="auto-view">自动剪辑</button>
     <button class="workspace-tab" type="button" data-view="library-view">项目 · 素材</button>
-    <button class="workspace-tab" type="button" data-view="editor-view">手机编辑器</button>
   </nav>
 
   <div id="auto-view" class="workspace-view">
@@ -155,6 +154,11 @@
       <a id="download-link" class="primary" download>导出视频</a>
       <a id="open-link" class="ghost" target="_blank" rel="noopener">新窗口打开</a>
     </div>
+    <div class="result-fine-edit hidden" id="result-fine-edit">
+      <p>粗剪结果已就绪。你可以先预览，再按需要进入精剪。</p>
+      <button class="primary" id="open-fine-editor" type="button">进入精剪</button>
+      <span class="muted small">精剪操作暂存于当前页面；保存与重新渲染待 Workbuddy 后端接入。</span>
+    </div>
     <p class="muted small">成片保存在本地 <code>web_runs/jobs/</code> 下，关闭页面不会丢。</p>
   </section>
 
@@ -216,108 +220,99 @@
         <article class="sample-video">
           <div class="sample-thumb thumb-gold"><span>示例视频</span><b>00:32</b></div>
           <div><strong>峡谷对局_示例.mp4</strong><small>MP4 · 1080p · 示例记录</small></div>
-          <button class="ghost" type="button" data-open-editor>在编辑器查看</button>
+          <span class="demo-tag">仅示例</span>
         </article>
         <article class="sample-video">
           <div class="sample-thumb thumb-blue"><span>示例视频</span><b>00:18</b></div>
           <div><strong>团战片段_示例.mp4</strong><small>MP4 · 720p · 示例记录</small></div>
-          <button class="ghost" type="button" data-open-editor>在编辑器查看</button>
+          <span class="demo-tag">仅示例</span>
         </article>
       </div>
     </div>
   </section>
 
-  <section class="workspace-view hidden" id="editor-view" aria-labelledby="editor-title">
-    <div class="editor-heading">
-      <div>
-        <button class="back-link" type="button" data-view="library-view">‹ 项目与素材</button>
-        <h2 id="editor-title">粗剪 · 手机编辑器</h2>
-      </div>
-      <span class="demo-tag">交互原型 · 示例数据</span>
+  <section class="workspace-view hidden fine-editor" id="editor-view" aria-labelledby="editor-title">
+    <header class="fine-editor-head">
+      <button class="fine-back" id="editor-back" type="button">‹ 返回粗剪结果</button>
+      <div><h2 id="editor-title">精剪</h2><span class="fine-source" id="editor-source">本次粗剪结果 · 未保存</span></div>
+      <button class="fine-done" id="editor-done" type="button">返回</button>
+    </header>
+    <div class="fine-preview">
+      <video id="editor-video" playsinline controls preload="metadata"></video>
+      <span class="fine-preview-label">本次粗剪预览</span>
+      <span class="fine-preview-error hidden" id="editor-preview-error"></span>
     </div>
-    <div class="notice editor-notice">
-      <strong>仅为前端交互演示</strong>
-      <span>剪辑操作在当前页面内暂存；视频文件、编辑工程、云端保存和最终导出均待 Workbuddy 后端接入。</span>
+    <div class="fine-timebar">
+      <button class="fine-play" id="editor-play-toggle" type="button" aria-label="播放或暂停">▶</button>
+      <input id="editor-playhead" type="range" min="0" max="1" step="0.1" value="0" aria-label="精剪播放头" />
+      <span id="editor-time-label">00:00.0</span>
     </div>
-
-    <div class="editor-player card">
-      <div class="player-screen" id="player-screen">
-        <span class="player-sample-label">示例画面 · 非真实视频</span>
-        <span class="play-icon" aria-hidden="true">▶</span>
-        <span class="player-time" id="player-time">00:04.0 / 00:12.0</span>
+    <section class="fine-timeline" aria-label="本次粗剪时间轴">
+      <div class="fine-timeline-head">
+        <strong>时间轴</strong>
+        <span id="fine-clip-count">0 个片段</span>
       </div>
-      <div class="player-controls">
-        <button class="icon-button" id="play-toggle" type="button" aria-label="播放或暂停">▶</button>
-        <input id="playhead" type="range" min="0" max="12" step="0.1" value="4" aria-label="播放头位置" />
-        <span id="playhead-label">00:04.0</span>
+      <div class="fine-ruler" aria-hidden="true"><span>00:00</span><span>片段顺序即成片顺序</span><span id="fine-total-time">00:00</span></div>
+      <div class="fine-track" id="fine-track"></div>
+      <div class="fine-empty hidden" id="fine-empty">
+        <strong>当前草稿没有片段</strong>
+        <span>以下仅为 prototype sample 操作示意，不属于本次生成结果。</span>
+        <div class="fine-sample-segment" aria-label="Prototype sample，非本次生成">Prototype sample · 非本次结果</div>
       </div>
-    </div>
-
-    <div class="editor-toolbar card">
-      <div class="editor-toolbar-head">
-        <strong id="selected-clip-name">片段 1</strong>
-        <span id="editor-dirty" class="muted">示例工程 · 未连接保存</span>
-      </div>
-      <div class="edit-group">
-        <span class="tool-label">裁切范围 <small>秒</small></span>
-        <label>入点 <input id="trim-start" type="number" min="0" max="12" step="0.1" value="0" /></label>
-        <label>出点 <input id="trim-end" type="number" min="0" max="12" step="0.1" value="12" /></label>
-        <button class="ghost compact" id="apply-trim" type="button">应用</button>
-      </div>
-      <div class="edit-group">
-        <span class="tool-label">播放头</span>
-        <button class="ghost compact" id="split-clip" type="button">在播放头分割</button>
-        <button class="ghost compact" id="move-clip-up" type="button" aria-label="片段前移">↑</button>
-        <button class="ghost compact" id="move-clip-down" type="button" aria-label="片段后移">↓</button>
-        <span class="muted small">排序仅影响示例时间轴</span>
-      </div>
-      <div class="edit-group">
-        <span class="tool-label">速度</span>
-        <div class="segmented-control" id="speed-options" role="group" aria-label="片段速度">
-          <button type="button" data-speed="0.5">0.5×</button>
-          <button type="button" data-speed="1" class="selected">1×</button>
-          <button type="button" data-speed="1.5">1.5×</button>
-          <button type="button" data-speed="2">2×</button>
+    </section>
+    <section class="fine-tool-panel">
+      <div class="fine-tool-heading"><strong id="fine-tool-title">裁切</strong><span>仅存页面草稿 · 不重绘成片</span></div>
+      <div class="fine-tool-content" id="fine-tool-content">
+        <div class="fine-tool-pane" data-pane="trim">
+          <label>入点 <output id="trim-in-label">0.0 秒</output><input id="trim-in" type="range" min="0" max="1" step="0.1" value="0" /></label>
+          <label>出点 <output id="trim-out-label">1.0 秒</output><input id="trim-out" type="range" min="0" max="1" step="0.1" value="1" /></label>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="split">
+          <p>把播放头移到片段内，再切开当前片段。</p>
+          <button class="fine-tool-action" id="split-current" type="button">在播放头分割</button>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="order">
+          <div class="fine-order-actions">
+            <button class="fine-tool-action" id="clip-left" type="button">← 前移</button>
+            <button class="fine-tool-action" id="clip-right" type="button">后移 →</button>
+            <button class="fine-delete" id="clip-delete" type="button">删除片段</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="speed">
+          <div class="fine-choice-row" role="group" aria-label="片段速度">
+            <button type="button" data-fine-speed="0.5">0.5×</button><button type="button" data-fine-speed="1" class="selected">1×</button><button type="button" data-fine-speed="1.5">1.5×</button><button type="button" data-fine-speed="2">2×</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="filter">
+          <div class="fine-choice-row" role="group" aria-label="滤镜">
+            <button type="button" data-fine-filter="原片" class="selected">原片</button><button type="button" data-fine-filter="暖色">暖色</button><button type="button" data-fine-filter="冷调">冷调</button><button type="button" data-fine-filter="高对比">高对比</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="transition">
+          <div class="fine-choice-row" role="group" aria-label="转场">
+            <button type="button" data-fine-transition="无" class="selected">无</button><button type="button" data-fine-transition="淡入淡出">淡入淡出</button><button type="button" data-fine-transition="闪白">闪白</button>
+          </div>
         </div>
       </div>
-      <div class="edit-group">
-        <span class="tool-label">滤镜</span>
-        <div class="filter-options" role="group" aria-label="示例滤镜">
-          <button type="button" class="filter-choice selected" data-filter="原片"><span class="filter-swatch filter-original"></span>原片</button>
-          <button type="button" class="filter-choice" data-filter="暖色"><span class="filter-swatch filter-warm"></span>暖色</button>
-          <button type="button" class="filter-choice" data-filter="冷调"><span class="filter-swatch filter-cool"></span>冷调</button>
-          <button type="button" class="filter-choice" data-filter="高对比"><span class="filter-swatch filter-contrast"></span>高对比</button>
-        </div>
+      <div class="fine-save-row">
+        <button class="fine-save" type="button" data-demo-toast="编辑工程尚未保存：等待 Workbuddy 后端接入">保存草稿</button>
+        <button class="fine-export" type="button" data-demo-toast="暂不能导出：工程保存与渲染待 Workbuddy 后端接入">导出成片</button>
       </div>
-      <div class="edit-group">
-        <span class="tool-label">转场</span>
-        <div class="segmented-control" id="transition-options" role="group" aria-label="片段转场">
-          <button type="button" data-transition="无" class="selected">无</button>
-          <button type="button" data-transition="淡入淡出">淡入淡出</button>
-          <button type="button" data-transition="闪白">闪白</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="timeline-card card">
-      <div class="timeline-head">
-        <strong>时间轴 <span id="clip-count">3 个示例片段</span></strong>
-        <span class="muted">选择片段后可调整</span>
-      </div>
-      <div class="ruler" aria-hidden="true"><span>00:00</span><span>00:04</span><span>00:08</span><span>00:12</span></div>
-      <div class="timeline-track" id="timeline-track" aria-label="示例片段时间轴"></div>
-      <p class="muted small timeline-footnote">点选片段切换编辑对象；分割、排序、速度、滤镜和转场仅修改此页示例状态。</p>
-    </div>
-    <div class="editor-actions">
-      <button class="ghost" type="button" data-demo-toast="编辑工程尚未保存：等待 Workbuddy 后端接入">保存工程</button>
-      <button class="primary" type="button" data-demo-toast="暂不能导出：工程保存与渲染待 Workbuddy 后端接入">导出成片</button>
-    </div>
-    <p class="status editor-status" id="editor-status" role="status" aria-live="polite">示例编辑状态尚未保存。</p>
+      <p class="fine-status" id="editor-status" role="status" aria-live="polite">编辑操作尚未保存。</p>
+    </section>
+    <nav class="fine-toolbar" aria-label="精剪工具">
+      <button type="button" data-fine-tool="trim" class="active"><span>↔</span>裁切</button>
+      <button type="button" data-fine-tool="split"><span>✂</span>分割</button>
+      <button type="button" data-fine-tool="order"><span>⇄</span>排序</button>
+      <button type="button" data-fine-tool="speed"><span>1×</span>速度</button>
+      <button type="button" data-fine-tool="filter"><span>◐</span>滤镜</button>
+      <button type="button" data-fine-tool="transition"><span>◫</span>转场</button>
+    </nav>
   </section>
 </main>
 
 <footer>
-  <span>KingClip 原自动剪辑为本地演示；新账号、项目库与编辑器均为待后端接入的前端原型。</span>
+  <span>KingClip 自动粗剪在本地运行；账号与项目库待后端接入，精剪改动暂存在当前页面。</span>
 </footer>
 
 <dialog id="login-dialog" class="login-dialog">
@@ -334,6 +329,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=saas-prototype-1"></script>
+<script src="/app.js?v=roughcut-editor-1"></script>
 </body>
 </html>

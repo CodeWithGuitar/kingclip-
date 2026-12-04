@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-The login, project library, and mobile editor in the Web UI are frontend prototypes. Sample records and edit operations exist only in the current page; they are not authenticated, uploaded, saved, or exported. This repository does not connect to a real WeChat/QQ identity provider or a production storage service.
+The login and project library in the Web UI are frontend prototypes. The rough-cut editor is entered only from a successfully completed auto-clip result that has a real output and at least one clip; there is no independent editor tab or sample-project shortcut. Its preview and initial timeline come from that job's output and clip-to-output mapping. Edit operations remain page-local and are not saved or re-rendered. This repository does not connect to a real WeChat/QQ identity provider or a production storage service.
 
 The existing local upload → recognition → clip → preview/download flow remains separate and must keep working. Integrate the SaaS surfaces through a versioned API without changing that flow or implying that its local files are cloud assets.
 
@@ -36,6 +36,8 @@ The product prototype communicates a 30-day media-retention policy. The backend 
 
 ## Edit project and timeline
 
+Initialize the editor from a completed auto-clip job, not from an unrelated empty project. Only show the precision-edit entry when the job has `status=done`, a real output, and one or more clips. For example, expose an editor document initializer keyed by the job (`POST /api/v1/jobs/{job_id}/edit` or an equivalent project-scoped operation), mapping each rough-cut clip to its source media and preserving the auto-clip order and output bounds. Failed jobs and successful jobs with no clips must not expose the entry point; if a sample is shown in an empty editor state, label it as a prototype sample and never mix it into the job's actual clip list.
+
 Persist the editor state independently from the existing local `Job` object:
 
 - `GET /api/v1/projects/{project_id}/edit` — load the latest versioned edit document.
@@ -64,7 +66,7 @@ Suggested edit document shape:
 }
 ```
 
-Keep all times in integer milliseconds. Validate that clip boundaries fall within source duration, `out_ms > in_ms`, speed/filter/transition are allow-listed, referenced media belongs to the project and user, and the total render duration is within policy. Sorting is the order of the `clips` array. The first prototype's split operation creates two adjacent ranges over the same source; it does not invent a new media asset. Return validation errors with a stable machine-readable `code`, field path, and human-readable detail.
+Keep all times in integer milliseconds. Initialize clips from the completed job's source events and mapped output segments; the editor's visible order is the order of the edit-document `clips` array. Validate that clip boundaries fall within source duration, `out_ms > in_ms`, speed/filter/transition are allow-listed, referenced media belongs to the project and user, and the total render duration is within policy. Splitting creates two adjacent ranges over the same source; it does not invent a new media asset. Return validation errors with a stable machine-readable `code`, field path, and human-readable detail.
 
 Saving and exporting are separate: only a successful edit `PUT` may be shown as saved, and only a completed export with a valid output media ID may be shown as exported. `202` means queued, not complete. Retryable mutations must accept an idempotency key.
 
@@ -73,9 +75,10 @@ Saving and exporting are separate: only a successful edit `PUT` may be shown as 
 1. Replace demo provider availability with `GET /auth/providers`; display OAuth choices as disabled/unavailable until configured.
 2. Load `/me`; on `401`, keep the explicit signed-out view. Never render example records as the current user's data.
 3. Replace sample projects/videos with paginated API responses and show their actual `expires_at`; keep an explicit empty/loading/error state.
-4. Bind the editor to a server edit-document revision. Keep edits marked unsaved until the versioned `PUT` succeeds; handle conflicts instead of silently overwriting.
-5. Submit export against the saved revision, poll the real export status with bounded retries, and expose a download only after `done`.
-6. Preserve the existing local auto-clip workflow until a separately scoped migration is approved.
+4. On a completed auto-clip result with an output and actual clips, offer the precision editor at the bottom of the result page. Initialize it from that result; keep failed/no-clip results without an editor entry.
+5. Bind the editor to a server edit-document revision. Keep edits marked unsaved until the versioned `PUT` succeeds; handle conflicts instead of silently overwriting.
+6. Submit export against the saved revision, poll the real export status with bounded retries, and expose a download only after `done`.
+7. Preserve the existing local auto-clip workflow until a separately scoped migration is approved.
 
 ## Acceptance and operational checks
 
@@ -84,5 +87,6 @@ Saving and exporting are separate: only a successful edit `PUT` may be shown as 
 - Upload progress reflects actual transferred bytes; retries do not create duplicate media or exports.
 - Retention expiry, deletion, and orphan cleanup are tested and auditable.
 - A saved edit round-trips with exact clip order, time boundaries, speed, filter, and transition values.
+- A failed auto-clip job or a result with no actual clips never offers the precision-edit entry.
 - A failed export never returns a success-shaped response or a playable-output URL.
 - Local-development and demo modes continue to label sample data and unconnected actions honestly.
