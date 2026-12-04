@@ -87,6 +87,71 @@ def extract_reference_audio(reference: Path, out_audio: Path) -> Path | None:
     return out_audio
 
 
+def _find_spans(
+    source: Path,
+    anchor: str,
+    cfg,
+    work: Path,
+    *,
+    kill_pre: float,
+    kill_post: float,
+) -> tuple[list, str]:
+    """按用户选择的锚点找出高光窗口。
+
+    两种锚点必须走完全不同的识别路径，不允许静默切换：
+    - kills     → scan_kill_counter（右上角小剑旁的个人击杀计数）
+    - broadcast → analyze（击杀播报文字）
+
+    返回 (spans, 说明文字)。识别失败抛 OneClickError，原因必须能让用户看懂。
+    """
+    from kingclip.video.probe import probe
+
+    if anchor not in ("kills", "broadcast"):
+        raise OneClickError(f"未知的识别方式: {anchor}")
+
+    meta = probe(source)
+
+    if anchor == "kills":
+        from kingclip.kill_counter import (
+            KillCounterError,
+            moments_to_events,
+            scan_kill_counter,
+        )
+
+        try:
+            scan = scan_kill_counter(meta)
+        except KillCounterError as exc:
+            raise OneClickError(f"{source.name} 个人击杀计数识别失败：{exc}") from exc
+        events = moments_to_events(scan.moments)
+        if not events:
+            raise OneClickError(
+                f"{source.name} 的个人击杀计数全程没有变化，没有可剪的高光。"
+                f"（读取率 {scan.read_ratio:.0%}）"
+                "请确认录屏右上角小剑旁的数字清晰可见；"
+                "如果这段是观战或回放画面，请改用「击杀播报文字」。"
+            )
+        detail = (
+            f"个人击杀计数：{len(events)} 个时刻"
+            f"（计数 {scan.moments[0].count}→{scan.moments[-1].count}，"
+            f"读取率 {scan.read_ratio:.0%}）"
+        )
+        return build_spans(source, meta.duration_sec, events, pre=kill_pre, post=kill_post), detail
+
+    # broadcast：击杀播报文字
+    try:
+        result = analyze(source, cfg, output_dir=work / "analyze" / source.stem)
+    except Exception as exc:  # noqa: BLE001 - 统一成可读错误
+        raise OneClickError(f"{source.name} 击杀播报识别失败：{exc}") from exc
+    if not result.events:
+        raise OneClickError(
+            f"{source.name} 没有识别到任何击杀播报。"
+            "请确认录屏中播报文字清晰可见；如果播报被遮挡或画质太低，"
+            "可以改用「个人击杀计数」。"
+        )
+    detail = f"击杀播报文字：{len(result.events)} 个事件"
+    return build_spans(source, meta.duration_sec, result.events, pre=kill_pre, post=kill_post), detail
+
+
 def one_click_refine(
     sources: list[str | Path],
     reference: str | Path,
@@ -123,33 +188,31 @@ def one_click_refine(
         raise OneClickError(f"参考视频分析失败: {exc}") from exc
     notes.extend(style.notes)
 
-    # 2) 在素材里找高光窗口
+    # 2) 按用户选择的锚点找高光窗口（两种方式走不同识别路径）
     cfg = load_pipeline_config(config_path)
     spans = []
+    anchor_details: list[str] = []
+    failures: list[str] = []
     for source in source_paths:
         try:
-            result = analyze(source, cfg, output_dir=work / "analyze" / source.stem)
-        except Exception as exc:  # noqa: BLE001 - 单个素材失败不应中断整体
-            notes.append(f"素材 {source.name} 识别失败：{exc}")
-            continue
-        try:
-            found = build_spans(
-                source,
-                result.meta.duration_sec,
-                result.events,
-                pre=kill_pre,
-                post=kill_post,
+            found, detail = _find_spans(
+                source, anchor, cfg, work, kill_pre=kill_pre, kill_post=kill_post
             )
-        except RestyleError as exc:
-            notes.append(f"素材 {source.name} 没有可用窗口：{exc}")
+        except OneClickError as exc:
+            failures.append(str(exc))
             continue
         spans.extend(found)
+        anchor_details.append(f"{source.name}：{detail}")
 
     if not spans:
         raise OneClickError(
-            "没有识别到任何高光片段。请确认录屏里有击杀计数或播报文字，"
-            "或者换一种识别方式再试。"
+            "没有识别到任何高光片段。\n"
+            + "\n".join(failures)
+            + "\n请确认录屏里有清晰可见的击杀计数或播报文字，或者换一种识别方式再试。"
         )
+    if failures:
+        notes.append("部分素材未识别成功：" + "；".join(failures))
+    notes.append("识别方式：" + "；".join(anchor_details))
 
     # 3) 按参考节奏切片
     from kingclip.style import analyze_style
