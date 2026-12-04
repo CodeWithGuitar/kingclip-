@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+- **SaaS frontend prototype:** Add mobile views for sign-in entry, example project/media library with a clearly stated 30-day policy, and a stateful rough-cut timeline editor. OAuth, persistence, uploads, and exports remain marked as pending Workbuddy integration; the existing local auto-clip flow is retained.
+- **Prototype visual polish:** Unify dark native controls, button hierarchy, selected timeline styling, and 44px touch targets; version the stylesheet to invalidate stale browser cache.
+- Add `docs/WORKBUDDY_INTEGRATION.md` with proposed identity, project/media, retention, edit-document, and export contracts plus acceptance requirements.
 - **Web:** Keep only personal kill counter (`kills`) and kill-announcement (`broadcast`) as selectable recognition methods. Both are presented as general choices for personal landscape recordings; team-score (`score`) submissions are rejected by the API.
 - **Kills OCR:** Normalize OCR `O`/`o` to zero in the digits-only personal-counter crop; clarify the distinction between unreadable digits and a readable counter that never changes.
 - **Web diagnostics:** Replace the generic format/HUD failure hint with mode-specific guidance and report the exact personal-counter ROI in OCR read failures.

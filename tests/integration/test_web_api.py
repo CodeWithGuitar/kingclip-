@@ -53,7 +53,31 @@ def test_index_page_served(client):
     assert "观战用这个" not in resp.text
     assert "自己打的录屏用这个" not in resp.text
     assert "error-hint" in resp.text
-    assert 'src="/app.js?v=20261204"' in resp.text
+    assert 'src="/app.js?v=saas-prototype-1"' in resp.text
+    assert "library-view" in resp.text
+    assert "editor-view" in resp.text
+    assert "30 天" in resp.text
+    assert "示例数据" in resp.text
+    assert "OAuth 待 Workbuddy 接入" in resp.text
+    assert "导出成片" in resp.text
+    assert 'href="/style.css?v=saas-prototype-2"' in resp.text
+
+
+def test_saas_prototype_script_is_served(client):
+    response = client.get("/app.js?v=saas-prototype-1")
+    assert response.status_code == 200
+    assert "selectWorkspaceView" in response.text
+    assert "split-clip" in response.text
+    assert "showDemoToast" in response.text
+    assert "尚未接入" in response.text
+
+
+def test_saas_prototype_styles_include_dark_touch_controls(client):
+    response = client.get("/style.css?v=saas-prototype-2")
+    assert response.status_code == 200
+    assert "appearance: none" in response.text
+    assert "min-height: 44px" in response.text
+    assert ".timeline-clip.selected" in response.text
 
 
 def test_unknown_job_returns_404(client):

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="/style.css?v=saas-prototype-2" />
 </head>
 <body>
 <header class="topbar">
@@ -15,10 +15,20 @@
       <p>上传横屏录屏，自动剪出高光片段</p>
     </div>
   </div>
-  <div class="badge">Demo · 本地运行</div>
+  <div class="topbar-actions">
+    <div class="badge">Demo · 本地运行</div>
+    <button class="ghost login-trigger" id="login-open" type="button">登录 / 注册</button>
+  </div>
 </header>
 
 <main>
+  <nav class="workspace-nav" aria-label="工作区">
+    <button class="workspace-tab active" type="button" data-view="auto-view">自动剪辑</button>
+    <button class="workspace-tab" type="button" data-view="library-view">项目 · 素材</button>
+    <button class="workspace-tab" type="button" data-view="editor-view">手机编辑器</button>
+  </nav>
+
+  <div id="auto-view" class="workspace-view">
   <!-- 第一步：上传视频 -->
   <section class="card" id="step-upload">
     <div class="card-head">
@@ -153,12 +163,177 @@
     <p class="error" id="error-text"></p>
     <p class="muted small" id="error-hint"></p>
   </section>
+  </div>
+
+  <section class="workspace-view hidden" id="library-view" aria-labelledby="library-title">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 id="library-title">我的项目与视频</h2>
+          <p class="muted">项目和素材管理界面示例</p>
+        </div>
+        <span class="demo-tag">示例数据</span>
+      </div>
+      <div class="notice">
+        <strong>素材保留策略：30 天</strong>
+        <span>正式保存、删除和到期清理需由 Workbuddy 后端接入；下方内容只存在于此演示界面，不代表已登录或已持久化。</span>
+      </div>
+      <div class="library-toolbar">
+        <label class="sr-only" for="library-search">搜索示例项目</label>
+        <input id="library-search" type="search" placeholder="搜索示例项目" autocomplete="off" />
+        <button class="ghost" type="button" id="library-refresh">刷新示例</button>
+      </div>
+      <div class="project-list" id="project-list">
+        <article class="project-card" data-search="排位赛高光 示例项目">
+          <div class="project-mark">P</div>
+          <div class="project-copy">
+            <strong>排位赛高光 <span class="demo-tag">示例</span></strong>
+            <span>2 个示例视频 · 最近编辑 2 小时前</span>
+            <small>示例素材 · 到期信息仅作 30 天保留策略演示</small>
+          </div>
+          <button class="icon-button" type="button" data-demo-toast="示例项目不能在此真实删除">•••</button>
+        </article>
+        <article class="project-card" data-search="训练营片段 示例项目">
+          <div class="project-mark alternate">V</div>
+          <div class="project-copy">
+            <strong>训练营片段 <span class="demo-tag">示例</span></strong>
+            <span>1 个示例视频 · 最近编辑昨天</span>
+            <small>示例素材 · 到期信息仅作 30 天保留策略演示</small>
+          </div>
+          <button class="icon-button" type="button" data-demo-toast="示例项目不能在此真实删除">•••</button>
+        </article>
+      </div>
+      <p class="empty-state hidden" id="library-empty">没有匹配的示例项目</p>
+      <button class="secondary-action" type="button" data-demo-toast="项目创建与保存待 Workbuddy 后端接入">＋ 新建项目 <span>演示</span></button>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>最近视频</h2>
+        <span class="demo-tag">全部为示例</span>
+      </div>
+      <div class="sample-video-list">
+        <article class="sample-video">
+          <div class="sample-thumb thumb-gold"><span>示例视频</span><b>00:32</b></div>
+          <div><strong>峡谷对局_示例.mp4</strong><small>MP4 · 1080p · 示例记录</small></div>
+          <button class="ghost" type="button" data-open-editor>在编辑器查看</button>
+        </article>
+        <article class="sample-video">
+          <div class="sample-thumb thumb-blue"><span>示例视频</span><b>00:18</b></div>
+          <div><strong>团战片段_示例.mp4</strong><small>MP4 · 720p · 示例记录</small></div>
+          <button class="ghost" type="button" data-open-editor>在编辑器查看</button>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="workspace-view hidden" id="editor-view" aria-labelledby="editor-title">
+    <div class="editor-heading">
+      <div>
+        <button class="back-link" type="button" data-view="library-view">‹ 项目与素材</button>
+        <h2 id="editor-title">粗剪 · 手机编辑器</h2>
+      </div>
+      <span class="demo-tag">交互原型 · 示例数据</span>
+    </div>
+    <div class="notice editor-notice">
+      <strong>仅为前端交互演示</strong>
+      <span>剪辑操作在当前页面内暂存；视频文件、编辑工程、云端保存和最终导出均待 Workbuddy 后端接入。</span>
+    </div>
+
+    <div class="editor-player card">
+      <div class="player-screen" id="player-screen">
+        <span class="player-sample-label">示例画面 · 非真实视频</span>
+        <span class="play-icon" aria-hidden="true">▶</span>
+        <span class="player-time" id="player-time">00:04.0 / 00:12.0</span>
+      </div>
+      <div class="player-controls">
+        <button class="icon-button" id="play-toggle" type="button" aria-label="播放或暂停">▶</button>
+        <input id="playhead" type="range" min="0" max="12" step="0.1" value="4" aria-label="播放头位置" />
+        <span id="playhead-label">00:04.0</span>
+      </div>
+    </div>
+
+    <div class="editor-toolbar card">
+      <div class="editor-toolbar-head">
+        <strong id="selected-clip-name">片段 1</strong>
+        <span id="editor-dirty" class="muted">示例工程 · 未连接保存</span>
+      </div>
+      <div class="edit-group">
+        <span class="tool-label">裁切范围 <small>秒</small></span>
+        <label>入点 <input id="trim-start" type="number" min="0" max="12" step="0.1" value="0" /></label>
+        <label>出点 <input id="trim-end" type="number" min="0" max="12" step="0.1" value="12" /></label>
+        <button class="ghost compact" id="apply-trim" type="button">应用</button>
+      </div>
+      <div class="edit-group">
+        <span class="tool-label">播放头</span>
+        <button class="ghost compact" id="split-clip" type="button">在播放头分割</button>
+        <button class="ghost compact" id="move-clip-up" type="button" aria-label="片段前移">↑</button>
+        <button class="ghost compact" id="move-clip-down" type="button" aria-label="片段后移">↓</button>
+        <span class="muted small">排序仅影响示例时间轴</span>
+      </div>
+      <div class="edit-group">
+        <span class="tool-label">速度</span>
+        <div class="segmented-control" id="speed-options" role="group" aria-label="片段速度">
+          <button type="button" data-speed="0.5">0.5×</button>
+          <button type="button" data-speed="1" class="selected">1×</button>
+          <button type="button" data-speed="1.5">1.5×</button>
+          <button type="button" data-speed="2">2×</button>
+        </div>
+      </div>
+      <div class="edit-group">
+        <span class="tool-label">滤镜</span>
+        <div class="filter-options" role="group" aria-label="示例滤镜">
+          <button type="button" class="filter-choice selected" data-filter="原片"><span class="filter-swatch filter-original"></span>原片</button>
+          <button type="button" class="filter-choice" data-filter="暖色"><span class="filter-swatch filter-warm"></span>暖色</button>
+          <button type="button" class="filter-choice" data-filter="冷调"><span class="filter-swatch filter-cool"></span>冷调</button>
+          <button type="button" class="filter-choice" data-filter="高对比"><span class="filter-swatch filter-contrast"></span>高对比</button>
+        </div>
+      </div>
+      <div class="edit-group">
+        <span class="tool-label">转场</span>
+        <div class="segmented-control" id="transition-options" role="group" aria-label="片段转场">
+          <button type="button" data-transition="无" class="selected">无</button>
+          <button type="button" data-transition="淡入淡出">淡入淡出</button>
+          <button type="button" data-transition="闪白">闪白</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="timeline-card card">
+      <div class="timeline-head">
+        <strong>时间轴 <span id="clip-count">3 个示例片段</span></strong>
+        <span class="muted">选择片段后可调整</span>
+      </div>
+      <div class="ruler" aria-hidden="true"><span>00:00</span><span>00:04</span><span>00:08</span><span>00:12</span></div>
+      <div class="timeline-track" id="timeline-track" aria-label="示例片段时间轴"></div>
+      <p class="muted small timeline-footnote">点选片段切换编辑对象；分割、排序、速度、滤镜和转场仅修改此页示例状态。</p>
+    </div>
+    <div class="editor-actions">
+      <button class="ghost" type="button" data-demo-toast="编辑工程尚未保存：等待 Workbuddy 后端接入">保存工程</button>
+      <button class="primary" type="button" data-demo-toast="暂不能导出：工程保存与渲染待 Workbuddy 后端接入">导出成片</button>
+    </div>
+    <p class="status editor-status" id="editor-status" role="status" aria-live="polite">示例编辑状态尚未保存。</p>
+  </section>
 </main>
 
 <footer>
-  <span>KingClip Demo · 识别与剪辑在本机完成，视频不上传云端</span>
+  <span>KingClip 原自动剪辑为本地演示；新账号、项目库与编辑器均为待后端接入的前端原型。</span>
 </footer>
 
-<script src="/app.js?v=20261204"></script>
+<dialog id="login-dialog" class="login-dialog">
+  <form method="dialog">
+    <div class="dialog-head">
+      <div><span class="demo-tag">账号入口原型</span><h2>登录 KingClip</h2></div>
+      <button class="icon-button" type="submit" aria-label="关闭">×</button>
+    </div>
+    <p class="muted">当前为未登录演示。OAuth 尚待 Workbuddy 后端接入，不会创建真实账号。</p>
+    <button class="oauth-option" type="button" data-oauth-provider="微信"><span class="oauth-icon wechat">微</span><span><strong>微信登录</strong><small>OAuth 待 Workbuddy 接入</small></span><b>›</b></button>
+    <button class="oauth-option" type="button" data-oauth-provider="QQ"><span class="oauth-icon qq">Q</span><span><strong>QQ 登录</strong><small>OAuth 待 Workbuddy 接入</small></span><b>›</b></button>
+    <p class="dialog-status" id="login-status" role="status" aria-live="polite">未连接认证服务 · 未登录</p>
+    <button class="ghost dialog-close" type="submit">稍后再说</button>
+  </form>
+</dialog>
+<div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
+<script src="/app.js?v=saas-prototype-1"></script>
 </body>
 </html>

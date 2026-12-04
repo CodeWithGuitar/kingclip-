@@ -85,3 +85,20 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 **Not validated:** No user gameplay source was available in the worktree, so OCR accuracy for that exact recording and the highlighted HUD could not be inspected. Synthetic and mocked tests do not establish recognition accuracy on real gameplay.
 
 **Rollback:** Revert this focused OCR-diagnostics commit; the preceding Web modes update and P0/P1/P2 checkpoints remain separate.
+
+## SaaS frontend prototype (2026-12-04)
+
+**Scope:** Add mobile-first signed-out entry, project/media library, and a rough-cut timeline editor as a presentable frontend prototype. Keep the existing local automatic clipping workflow. Do not connect real mainland China identity, payment, storage, or export services.
+
+**Changes:** Added three in-page views with 360–430px layouts. The login dialog offers WeChat and QQ options labeled as OAuth pending Workbuddy integration and never marks the user signed in. The project/video library contains only visibly labeled examples and explains the proposed 30-day media retention policy is not yet enforced. The editor uses clearly marked sample clips and supports local-only clip selection/reordering, in/out trim, playhead seeking/splitting, speed, filter preview, and transition selection. Save/export controls explain that persistence and rendering are not connected. A visual polish pass standardizes dark native control appearance, primary/secondary button hierarchy, selected timeline styling, 44px touch targets, and versioned stylesheet loading. Added `docs/WORKBUDDY_INTEGRATION.md` describing proposed auth, project/media, retention, timeline, export APIs, validation, security, and acceptance criteria.
+
+**Validation:**
+- Browser iframe checks at 360px, 390px, and 430px CSS viewport widths: no horizontal overflow; 44px workspace tabs and editor controls; login dialog stays within 360px and reports signed-out provider state. At 390px, verified library search/reset and editor trim, playhead split, reorder, speed, filter, transition, and honest save/export notices. Refreshed the editor screenshot after the visual polish pass and confirmed dark controls, visible selected states, and no default white browser controls.
+- `.\.venv\Scripts\python.exe -m pytest tests\integration\test_web_api.py tests\unit\test_web_api_reliability.py --basetemp C:\Temp\kingclip-saas-focused -q` — 19 passed.
+- `.\.venv\Scripts\python.exe -m pytest --basetemp C:\Temp\kingclip-saas-stage-final -q` — full suite passed (430 tests).
+- `.\.venv\Scripts\ruff.exe check src tests web` and `git diff --check` — passed.
+- Refreshed 8018 preview returns HTTP 200 and `/api/health` is healthy; confirmed the versioned app bundle and prototype sections are served.
+
+**Not validated:** No real OAuth, remote data persistence, file uploads to cloud, retention cleanup, backend timeline storage, or rendering/export integration exists. The sample preview is not a real gameplay video; editor interactions change only page-local prototype state. The browser check is not a physical-device test.
+
+**Rollback:** Revert the focused SaaS frontend prototype commit; keep the local automatic clipping workflow and earlier recognition/diagnostic changes.
