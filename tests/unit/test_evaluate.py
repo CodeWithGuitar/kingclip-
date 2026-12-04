@@ -247,7 +247,7 @@ def test_negative_videos_are_scored_for_false_positives(workspace):
 
 def test_empty_prediction_file_is_present_for_negative_video(workspace):
     ann = workspace / "empty.csv"
-    ann.write_text("video,start,end,event_type\\n", encoding="utf-8")
+    ann.write_text("video,start,end,event_type\n", encoding="utf-8")
     write_pred(workspace / "pred", "silent.mp4", [])
 
     report = evaluate(
@@ -262,7 +262,7 @@ def test_empty_prediction_file_is_present_for_negative_video(workspace):
 
 def test_negative_only_evaluation_is_supported(workspace):
     ann = workspace / "empty.csv"
-    ann.write_text("video,start,end,event_type\\n", encoding="utf-8")
+    ann.write_text("video,start,end,event_type\n", encoding="utf-8")
     write_pred(workspace / "pred", "silent.mp4", [ev(6.0, "double_kill")])
 
     report = evaluate(
@@ -288,7 +288,7 @@ def test_load_negative_videos_ignores_comments_and_blank_lines(tmp_path):
     from kingclip.evaluate import load_negative_videos
 
     path = tmp_path / "negatives.txt"
-    path.write_text("# verified empty clips\\n\\nsilent_a.mp4\\nsilent_b.mp4\\n", encoding="utf-8")
+    path.write_text("# verified empty clips\n\nsilent_a.mp4\nsilent_b.mp4\n", encoding="utf-8")
     assert load_negative_videos(path) == ["silent_a.mp4", "silent_b.mp4"]
 
 
@@ -296,10 +296,10 @@ def test_load_negative_videos_rejects_paths_and_duplicates(tmp_path):
     from kingclip.evaluate import load_negative_videos
 
     path = tmp_path / "negatives.txt"
-    path.write_text("folder/video.mp4\\n", encoding="utf-8")
+    path.write_text("folder/video.mp4\n", encoding="utf-8")
     with pytest.raises(AnnotationError, match="只能写视频文件名"):
         load_negative_videos(path)
 
-    path.write_text("same.mp4\\nsame.mp4\\n", encoding="utf-8")
+    path.write_text("same.mp4\nsame.mp4\n", encoding="utf-8")
     with pytest.raises(AnnotationError, match="重复"):
         load_negative_videos(path)
