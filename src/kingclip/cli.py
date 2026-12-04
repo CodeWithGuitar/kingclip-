@@ -127,10 +127,11 @@ def cmd_bench_ocr(args) -> int:
 
 def cmd_evaluate(args) -> int:
     from kingclip.config import load_keywords_config
-    from kingclip.evaluate import AnnotationError, evaluate
+    from kingclip.evaluate import AnnotationError, evaluate, load_negative_videos
 
     cfg = load_pipeline_config(args.config)
     try:
+        negative_videos = load_negative_videos(args.negatives) if args.negatives else []
         report = evaluate(
             annotations=args.annotations,
             predictions_dir=args.pred,
@@ -138,6 +139,7 @@ def cmd_evaluate(args) -> int:
             dedupe_config=cfg.dedupe,
             tolerance=args.tolerance,
             collapse_gt=not args.no_collapse_gt,
+            negative_videos=negative_videos,
         )
     except AnnotationError as exc:
         print(f"标注错误: {exc}", file=sys.stderr)
@@ -149,6 +151,7 @@ def cmd_evaluate(args) -> int:
 
     print()
     print("── 汇总 ────────────────────────────────────────────")
+    print(f"  评估视频 {len(report.videos)}（纯负样本 {report.negative_videos}）")
     print(f"  标注事件（折叠后） {report.tp + report.fn}")
     print(f"  命中 / 漏检 / 误报 / 重复  {report.tp} / {report.fn} / {report.fp} / {report.dup}")
     print(f"  Precision {report.precision:.4f}   Recall {report.recall:.4f}   F1 {report.f1:.4f}")
@@ -183,14 +186,23 @@ def cmd_evaluate(args) -> int:
 
 
 def cmd_dataset(args) -> int:
-    from kingclip.dataset import audit, load_all_annotations, scan_samples, write_skeleton
+    from kingclip.dataset import Issue, audit, load_all_annotations, scan_samples, write_skeleton
+    from kingclip.evaluate import AnnotationError, load_negative_videos
 
     samples, sample_issues = scan_samples(args.samples)
     rows, ann_issues = load_all_annotations(args.annotations)
+    negative_videos = []
+    negative_issues = []
+    if args.negatives:
+        try:
+            negative_videos = load_negative_videos(args.negatives)
+        except AnnotationError as exc:
+            negative_issues.append(Issue("error", Path(args.negatives).name, str(exc)))
     report = audit(
         samples,
         rows,
-        extra_issues=sample_issues + ann_issues,
+        extra_issues=sample_issues + ann_issues + negative_issues,
+        negative_videos=negative_videos,
         min_videos=args.min_videos,
         min_events=args.min_events,
     )
@@ -201,7 +213,8 @@ def cmd_dataset(args) -> int:
         print()
         print("── 数据集概况 ──────────────────────────────────────")
         print(f"  样本数        {len(report.samples)}（目标 ≥{report.min_videos}）")
-        print(f"  已标注样本    {len(report.annotated_videos)}")
+        print(f"  已分类样本    {len(report.annotated_videos)}")
+        print(f"  纯负样本      {len(report.negative_videos)}")
         print(f"  标注事件数    {len(report.rows)}（目标 ≥{report.min_events}）")
         total = sum(s.duration for s in report.samples)
         print(f"  总时长        {total:.1f}s")
@@ -230,7 +243,7 @@ def cmd_dataset(args) -> int:
                 print(f"  … 另有 {len(items) - 20} 条")
 
     if args.init:
-        count = write_skeleton(args.init, samples, rows)
+        count = write_skeleton(args.init, samples, rows, negative_videos=negative_videos)
         print()
         print(f"  已生成待标注骨架 {args.init}（{count} 个样本待填）")
         print("  填完时间与事件类型后再用 kingclip evaluate 评估")
@@ -969,7 +982,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_bench_ocr)
 
     p = sub.add_parser("evaluate", help="用人工标注评估识别效果，算 P/R/F1")
-    p.add_argument("--annotations", required=True, help="标注 CSV 路径")
+    p.add_argument("--annotations", required=True, help="标注 CSV 路径（允许只有表头，供全负样本集使用）")
+    p.add_argument("--negatives", help="纯负样本清单：每行一个视频文件名")
     p.add_argument("--pred", required=True, help="预测结果目录（内含 <视频名>/events.json）")
     p.add_argument("--tolerance", type=float, default=3.0, help="时间容差（秒），默认 3.0")
     p.add_argument(
@@ -985,7 +999,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("dataset", help="审计样本与标注：一致性、覆盖度、规模")
     p.add_argument("--samples", default="data/samples", help="样本视频目录")
     p.add_argument("--annotations", default="data/annotations", help="标注 CSV 目录")
-    p.add_argument("--init", help="为未标注样本生成待填骨架 CSV")
+    p.add_argument("--negatives", help="纯负样本清单：每行一个无目标事件的视频文件名")
+    p.add_argument("--init", help="为未分类样本生成待填骨架 CSV")
     p.add_argument("--min-videos", type=int, default=10)
     p.add_argument("--min-events", type=int, default=50)
     p.add_argument("--json", action="store_true", help="只输出 JSON")
