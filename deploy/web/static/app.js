@@ -249,92 +249,65 @@ async function uploadJob(form, submissionKey) {
   const videos = form.getAll("videos").filter(isFile);
   const bgmAudio = isFile(form.get("bgm_audio")) ? form.get("bgm_audio") : null;
   const bgmVideo = isFile(form.get("bgm_video")) ? form.get("bgm_video") : null;
-  const totalBytes = [...videos, bgmAudio, bgmVideo]
-    .filter(Boolean)
-    .reduce((sum, file) => sum + file.size, 0);
-
-  let requestForm = form;
-  if (totalBytes > 20 * 1024 * 1024) {
-    // 关键：主按钮之前没有调用分片程序，只是提示用户「已启用分片」。
-    // 现在主剪辑和一键精剪共用同一套真正的分片上传接口。
-    const uploadItems = [
-      ...videos.map((file, index) => ({ kind: "video", file, label: `录屏 ${index + 1}` })),
-      ...(bgmAudio ? [{ kind: "audio", file: bgmAudio, label: "背景音乐" }] : []),
-      ...(bgmVideo ? [{ kind: "bgmVideo", file: bgmVideo, label: "音乐参考视频" }] : []),
-    ];
-    const videoSessions = [];
-    let bgmAudioSession = "";
-    let bgmVideoSession = "";
-    let completedBytes = 0;
-
-    for (const item of uploadItems) {
-      setStatus(`正在上传：${item.label}`);
-      const sessionId = await chunkUploadFile(item.file, {
-        onProgress: (chunkDone, chunkTotal) => {
-          const currentFileBytes = Math.min(item.file.size, chunkDone * CHUNK_SIZE);
-          const percent = totalBytes > 0
-            ? Math.floor(((completedBytes + currentFileBytes) / totalBytes) * 100)
-            : 0;
-          $("upload-progress").value = percent;
-          $("upload-progress-label").textContent =
-            `${item.label} · ${percent}%`;
-        },
-      });
-      if (item.kind === "video") videoSessions.push(sessionId);
-      else if (item.kind === "audio") bgmAudioSession = sessionId;
-      else if (item.kind === "bgmVideo") bgmVideoSession = sessionId;
-      completedBytes += item.file.size;
-    }
-
-    // 大文件本身已经分片送达；这个请求只提交几个会话编号和剪辑设置。
-    requestForm = new FormData();
-    for (const [key, value] of form.entries()) {
-      if (key === "videos" || key === "bgm_audio" || key === "bgm_video") continue;
-      requestForm.append(key, value);
-    }
-    requestForm.append("video_sessions", videoSessions.join(","));
-    if (bgmAudioSession) requestForm.append("bgm_audio_session", bgmAudioSession);
-    if (bgmVideoSession) requestForm.append("bgm_video_session", bgmVideoSession);
+  const files = [
+    ...videos.map((file, index) => ({ kind: "video", file, label: "录屏 " + (index + 1) })),
+    ...(bgmAudio ? [{ kind: "audio", file: bgmAudio, label: "背景音乐" }] : []),
+    ...(bgmVideo ? [{ kind: "bgmVideo", file: bgmVideo, label: "音乐参考视频" }] : []),
+  ];
+  const totalBytes = files.reduce((sum, item) => sum + item.file.size, 0);
+  const videoSessions = [];
+  let bgmAudioSession = "";
+  let bgmVideoSession = "";
+  let completedBytes = 0;
+  for (const item of files) {
+    setStatus("正在上传：" + item.label);
+    const sessionId = await chunkUploadFile(item.file, {
+      onProgress: (uploadedBytes) => {
+        const percent = totalBytes > 0
+          ? Math.floor(((completedBytes + uploadedBytes) / totalBytes) * 100) : 0;
+        $("upload-progress").value = Math.min(99, percent);
+        $("upload-progress-label").textContent = item.label + " · " + percent + "%";
+      },
+    });
+    if (item.kind === "video") videoSessions.push(sessionId);
+    else if (item.kind === "audio") bgmAudioSession = sessionId;
+    else if (item.kind === "bgmVideo") bgmVideoSession = sessionId;
+    completedBytes += item.file.size;
   }
+  const requestForm = new FormData();
+  for (const [key, value] of form.entries()) {
+    if (key === "videos" || key === "bgm_audio" || key === "bgm_video") continue;
+    requestForm.append(key, value);
+  }
+  requestForm.append("video_sessions", videoSessions.join(","));
+  if (bgmAudioSession) requestForm.append("bgm_audio_session", bgmAudioSession);
+  if (bgmVideoSession) requestForm.append("bgm_video_session", bgmVideoSession);
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/jobs");
     xhr.setRequestHeader("Idempotency-Key", submissionKey);
-    xhr.upload.addEventListener("progress", (event) => {
-      if (event.lengthComputable && requestForm === form) {
-        const percent = Math.floor((event.loaded / event.total) * 100);
-        $("upload-progress").value = percent;
-        $("upload-progress-label").textContent =
-          `${fmtBytes(event.loaded)} / ${fmtBytes(event.total)} · ${percent}%`;
-        setStatus("正在上传…");
-      } else if (requestForm !== form) {
-        $("upload-progress").value = 100;
-        $("upload-progress-label").textContent = "素材已传完，正在提交剪辑任务…";
-      } else {
-        $("upload-progress").removeAttribute("value");
-        $("upload-progress-label").textContent = `已发送 ${fmtBytes(event.loaded)}`;
-        setStatus("正在上传…");
-      }
+    xhr.timeout = 120000;
+    xhr.upload.addEventListener("progress", () => {
+      $("upload-progress").value = 100;
+      $("upload-progress-label").textContent = "素材已传送，正在创建任务…";
     });
     xhr.addEventListener("load", () => {
       let data;
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        reject(new Error("服务器返回了无法识别的响应"));
-        return;
-      }
+      try { data = JSON.parse(xhr.responseText); }
+      catch { reject(new Error("服务器暂时没有返回有效结果，请重试。")); return; }
       if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new Error(data.detail || `提交失败（HTTP ${xhr.status}）`));
-        return;
+        reject(new Error(data.detail || "提交失败，请检查登录状态后重试。")); return;
       }
       resolve(data);
     });
     xhr.addEventListener("error", () => reject(new Error(
-      "连接服务器时中断，服务器没有返回完整结果。请检查网络后重试。",
+      "连接服务器时中断。已传送的文件会保留，重新提交即可继续。",
     )));
-    xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
+    xhr.addEventListener("timeout", () => reject(new Error(
+      "服务器响应超时。已传送的文件会保留，重新提交即可继续。",
+    )));
+    xhr.addEventListener("abort", () => reject(new Error("操作已取消")));
     xhr.send(requestForm);
   });
 }
@@ -1719,110 +1692,166 @@ $("onboard-login").addEventListener("click", () => {
   loginDialog.showModal();
 });
 
-/* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
-const CHUNK_SIZE = 2 * 1024 * 1024;
+/* ---------- Unified media transfer: automatic recovery and ordinary progress ---------- */
+const CHUNK_SIZE = 8 * 1024 * 1024;
+const UPLOAD_PARALLELISM = 2;
+const UPLOAD_RETRIES = 4;
 
 function uploadSessionStorageKey(file) {
-  // 同一文件重新选择时找回会话；文件名、大小或修改时间变化都会使用新会话。
-  return `kingclip.upload.v2:${CHUNK_SIZE}:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+  return "kingclip.upload.v3:" + encodeURIComponent(file.name) + ":" + file.size + ":" + file.lastModified;
 }
-
+function bytesForChunk(index, chunkSize, totalSize) {
+  return Math.max(0, Math.min(chunkSize, totalSize - index * chunkSize));
+}
+async function sha256Hex(blob) {
+  if (!window.crypto?.subtle) return "";
+  const digest = await window.crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+function uploadChunkRequest(url, blob, digest, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.timeout = 180000;
+    if (digest) xhr.setRequestHeader("X-Chunk-SHA256", digest);
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && onProgress) onProgress(Math.min(blob.size, event.loaded));
+    });
+    xhr.addEventListener("load", () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch { /* non-JSON response */ }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+      const error = new Error(data.detail || ("上传暂时失败（" + xhr.status + "），正在重试。"));
+      error.status = xhr.status;
+      reject(error);
+    });
+    xhr.addEventListener("error", () => reject(new Error("网络连接中断，正在恢复…")));
+    xhr.addEventListener("timeout", () => reject(new Error("网络响应超时，正在恢复…")));
+    xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
+    xhr.send(blob);
+  });
+}
 async function chunkUploadFile(file, { onProgress, signal } = {}) {
+  if (!file || !file.size) throw new Error("请选择有效文件。");
   const storageKey = uploadSessionStorageKey(file);
+  const legacyKey = "kingclip.upload.v2:" + (2 * 1024 * 1024) + ":"
+    + encodeURIComponent(file.name) + ":" + file.size + ":" + file.lastModified;
   let sessionId = "";
   let statusData = null;
-
-  /* 1) 优先恢复上次会话，避免每次重试都从零开始 */
-  const savedSessionId = localStorage.getItem(storageKey);
+  const savedSessionId = localStorage.getItem(storageKey) || localStorage.getItem(legacyKey);
   if (savedSessionId) {
-    const statusResp = await fetch(`/api/upload/${savedSessionId}`, { signal });
+    const statusResp = await fetch("/api/upload/" + encodeURIComponent(savedSessionId), { signal });
     if (statusResp.ok) {
       const candidate = await statusResp.json();
-      if (candidate.filename === file.name && candidate.total_size === file.size && candidate.chunk_size === CHUNK_SIZE) {
+      if (
+        String(candidate.filename || "").toLowerCase() === String(file.name).toLowerCase()
+        && candidate.total_size === file.size
+      ) {
         sessionId = savedSessionId;
         statusData = candidate;
+        localStorage.setItem(storageKey, sessionId);
       } else {
         localStorage.removeItem(storageKey);
+        localStorage.removeItem(legacyKey);
       }
-    } else if (statusResp.status === 404 || statusResp.status === 410) {
+    } else if ([400, 404, 410].includes(statusResp.status)) {
       localStorage.removeItem(storageKey);
+      localStorage.removeItem(legacyKey);
     } else {
-      const errData = await statusResp.json().catch(() => ({}));
-      throw new Error(errData.detail || `恢复上传状态失败（HTTP ${statusResp.status}）`);
+      const data = await statusResp.json().catch(() => ({}));
+      throw new Error(data.detail || "无法恢复上次上传，请刷新页面后重试。");
     }
   }
-
-  /* 2) 没有可恢复会话时才新建 */
   if (!sessionId) {
     const startResp = await fetch("/api/upload/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        filename: file.name,
-        total_size: file.size,
-        chunk_size: CHUNK_SIZE,
+        filename: file.name, total_size: file.size, chunk_size: CHUNK_SIZE,
       }),
       signal,
     });
     const startData = await startResp.json().catch(() => ({}));
-    if (!startResp.ok) throw new Error(startData.detail || `无法开始上传（HTTP ${startResp.status}）`);
+    if (!startResp.ok) throw new Error(startData.detail || "服务器暂时无法接收该文件，请稍后重试。");
     sessionId = startData.session_id;
     statusData = startData;
     localStorage.setItem(storageKey, sessionId);
   }
 
-  const totalChunks = statusData.total_chunks;
-
-  /* 3) 以服务器记录为准跳过已收到的分片 */
-  let received = new Set(statusData.received_chunks || []);
-
-  /* 3) 逐片上传。同一片失败会重试，已传过的片直接跳过 */
-  for (let index = 0; index < totalChunks; index += 1) {
-    if (received.has(index)) {
-      if (onProgress) onProgress(index + 1, totalChunks);
-      continue;
-    }
-    const begin = index * CHUNK_SIZE;
-    const end = Math.min(file.size, begin + CHUNK_SIZE);
-    const blob = file.slice(begin, end);
-
-    let attempt = 0;
-    let lastError = null;
-    while (attempt < 3) {
-      attempt += 1;
-      try {
-        const resp = await fetch(`/api/upload/${sessionId}/chunk/${index}`, {
-          method: "POST",
-          body: blob,
-          signal,
-        });
-        if (resp.ok) { lastError = null; break; }
-        const responseText = await resp.text().catch(() => "");
-        let errData = {};
-        try { errData = responseText ? JSON.parse(responseText) : {}; }
-        catch { errData.detail = responseText.trim().slice(0, 240); }
-        lastError = new Error(
-          errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}，服务器未提供可读错误详情）`
-        );
-        // 4xx 是客户端问题，重试没意义
-        if (resp.status >= 400 && resp.status < 500) throw lastError;
-      } catch (err) {
-        lastError = err;
-        if (signal && signal.aborted) throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
-    }
-    if (lastError) throw lastError;
-    if (onProgress) onProgress(index + 1, totalChunks);
+  const chunkSize = Number(statusData.chunk_size) || CHUNK_SIZE;
+  const totalChunks = Number(statusData.total_chunks);
+  if (!Number.isInteger(totalChunks) || totalChunks < 1) {
+    throw new Error("文件信息校验失败，请重新选择文件。");
   }
+  const received = new Set(statusData.received_chunks || []);
+  const pending = [];
+  const progress = new Map();
+  for (let index = 0; index < totalChunks; index += 1) {
+    const size = bytesForChunk(index, chunkSize, file.size);
+    progress.set(index, received.has(index) ? size : 0);
+    if (!received.has(index)) pending.push(index);
+  }
+  const report = () => {
+    if (!onProgress) return;
+    let current = 0;
+    for (const value of progress.values()) current += value;
+    onProgress(Math.min(file.size, current), file.size);
+  };
+  report();
 
-  /* 4) 合并并校验 */
-  const doneResp = await fetch(`/api/upload/${sessionId}/complete`, {
-    method: "POST",
-    signal,
+  let cursor = 0;
+  let fatalError = null;
+  const worker = async () => {
+    while (!fatalError) {
+      const position = cursor++;
+      if (position >= pending.length) return;
+      const index = pending[position];
+      const begin = index * chunkSize;
+      const blob = file.slice(begin, begin + bytesForChunk(index, chunkSize, file.size));
+      const digest = await sha256Hex(blob);
+      let lastError = null;
+      for (let attempt = 0; attempt < UPLOAD_RETRIES; attempt += 1) {
+        if (signal?.aborted) throw new Error("上传已取消");
+        try {
+          await uploadChunkRequest(
+            "/api/upload/" + encodeURIComponent(sessionId) + "/chunk/" + index,
+            blob, digest,
+            (loaded) => { progress.set(index, loaded); report(); },
+          );
+          progress.set(index, blob.size);
+          report();
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+          progress.set(index, 0);
+          report();
+          const status = Number(error.status || 0);
+          const permanent = status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+          if (permanent) break;
+          if (attempt + 1 < UPLOAD_RETRIES) {
+            const delay = Math.min(8000, 700 * (2 ** attempt)) + Math.floor(Math.random() * 250);
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
+        }
+      }
+      if (lastError) { fatalError = lastError; return; }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(UPLOAD_PARALLELISM, pending.length) }, () => worker()),
+  );
+  if (fatalError) throw fatalError;
+
+  const doneResp = await fetch("/api/upload/" + encodeURIComponent(sessionId) + "/complete", {
+    method: "POST", signal,
   });
   const doneData = await doneResp.json().catch(() => ({}));
-  if (!doneResp.ok) throw new Error(doneData.detail || "合并分片失败");
+  if (!doneResp.ok) throw new Error(doneData.detail || "文件校验失败，请重新提交。");
+  if (Number(doneData.size) !== file.size) {
+    throw new Error("服务器收到的文件与原文件不一致，请重新上传。");
+  }
+  if (onProgress) onProgress(file.size, file.size);
   return sessionId;
 }
 
@@ -1972,47 +2001,44 @@ oneClickRun.addEventListener("click", async () => {
   form.append("kill_post", $("kill-post").value || "3");
 
   try {
-    const totalBytes = state.videos.reduce((sum, f) => sum + f.size, 0) + reference.size;
     let job;
-    if (totalBytes > 20 * 1024 * 1024) {
-      // 大文件走分片：断了只丢一小片，不用整份重传
-      const sessions = [];
-      const files = [...state.videos, reference];
-      for (let i = 0; i < files.length; i += 1) {
-        const label = i < files.length - 1 ? `录屏 ${i + 1}` : "参考视频";
-        $("oneclick-stage").textContent = `正在上传${label}（${i + 1}/${files.length}）`;
-        const sid = await chunkUploadFile(files[i], {
-          onProgress: (chunkDone, chunkTotal) => {
-            const pct = Math.round((chunkDone / chunkTotal) * 100);
-            $("oneclick-progress-bar").style.width = `${pct}%`;
-            $("oneclick-stage").textContent =
-              `正在上传${label} ${pct}%`;
-          },
-        });
-        sessions.push(sid);
-      }
-      const small = new FormData();
-      small.append("video_sessions", sessions.slice(0, -1).join(","));
-      small.append("reference_session", sessions[sessions.length - 1]);
-      small.append("anchor", state.anchor);
-      small.append("kill_pre", $("kill-pre").value || "3");
-      small.append("kill_post", $("kill-post").value || "3");
-      const resp = await fetch("/api/oneclick", { method: "POST", body: small });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.detail || `提交失败（HTTP ${resp.status}）`);
-      job = data;
-    } else {
-      job = await uploadOneClick(form, (loaded, total) => {
-        const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
-        $("oneclick-progress-bar").style.width = `${pct}%`;
-        $("oneclick-stage").textContent =
-          `正在上传 ${pct}%（${fmtSize(loaded)} / ${fmtSize(total)}）`;
+    const totalBytes = state.videos.reduce((sum, file) => sum + file.size, 0) + reference.size;
+    const files = [...state.videos, reference];
+    const sessions = [];
+    let completedBytes = 0;
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const label = index < files.length - 1 ? "录屏 " + (index + 1) : "参考视频";
+      $("oneclick-stage").textContent = "正在上传" + label;
+      const sessionId = await chunkUploadFile(file, {
+        onProgress: (uploadedBytes) => {
+          const percent = totalBytes > 0
+            ? Math.floor(((completedBytes + uploadedBytes) / totalBytes) * 100) : 0;
+          $("oneclick-progress-bar").style.width = Math.min(99, percent) + "%";
+          $("oneclick-stage").textContent = "正在上传" + label + " · " + percent + "%";
+        },
       });
+      sessions.push(sessionId);
+      completedBytes += file.size;
     }
-    state.oneClickJobId = job.id;
-    status.textContent = "上传完成，任务已提交到后台，可以离开页面。";
-    renderOneClickProgress(job);
-    pollOneClick(job.id);
+    const requestBody = new FormData();
+    requestBody.append("video_sessions", sessions.slice(0, -1).join(","));
+    requestBody.append("reference_session", sessions[sessions.length - 1]);
+    requestBody.append("anchor", state.anchor);
+    requestBody.append("kill_pre", $("kill-pre").value || "3");
+    requestBody.append("kill_post", $("kill-post").value || "3");
+    state.oneClickSubmissionKey ||= window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : Date.now() + "-" + Math.random().toString(16).slice(2);
+    const resp = await fetch("/api/oneclick", {
+      method: "POST",
+      headers: { "Idempotency-Key": state.oneClickSubmissionKey },
+      body: requestBody,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || "任务提交失败，请重试。");
+    job = data;
+
   } catch (err) {
     $("oneclick-progress").classList.add("hidden");
     status.textContent = `上传失败：${err.message}`;

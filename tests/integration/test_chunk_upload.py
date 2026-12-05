@@ -279,3 +279,33 @@ def test_oneclick_accepts_chunk_sessions(client):
     )
     # 202 建了任务；400 表示识别不到高光（用的是假数据），都说明上传链路通了
     assert resp.status_code in (202, 400), resp.text
+
+
+def test_chunk_hash_mismatch_is_rejected_without_marking_part_received(tmp_path):
+    mgr = ChunkUploadManager(tmp_path, max_file_bytes=100 * 1024 * 1024)
+    payload = b"integrity-check"
+    session = mgr.start(
+        user_id="u1", filename="hash.mp4", total_size=len(payload),
+        chunk_size=max(CHUNK_SIZE, len(payload)),
+    )
+    with pytest.raises(ChunkUploadError, match="校验"):
+        mgr.put_chunk(
+            session_id=session.id, user_id="u1", index=0, data=payload,
+            expected_sha256="0" * 64,
+        )
+    assert mgr.get(session.id, "u1").received == set()
+
+
+def test_upload_session_attaches_completed_media_without_consuming_session(tmp_path):
+    mgr = ChunkUploadManager(tmp_path, max_file_bytes=100 * 1024 * 1024)
+    payload = b"media-content" * 200
+    session = mgr.start(
+        user_id="u1", filename="attach.mp4", total_size=len(payload),
+        chunk_size=max(CHUNK_SIZE, len(payload)),
+    )
+    mgr.put_chunk(session_id=session.id, user_id="u1", index=0, data=payload)
+    mgr.complete(session_id=session.id, user_id="u1")
+    target = tmp_path / "uploads" / "job1" / "attach.mp4"
+    attached = mgr.attach(session_id=session.id, user_id="u1", destination=target)
+    assert attached.read_bytes() == payload
+    assert mgr.merged_path(session_id=session.id, user_id="u1").read_bytes() == payload

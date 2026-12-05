@@ -21,30 +21,31 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from web.api_v1 import build_router
 from web.auth import SESSION_COOKIE, AuthService
 from web.bgm import BgmError, extract_audio
-from web.chunk_upload import CHUNK_SIZE, ChunkUploadError, ChunkUploadManager
+from web.chunk_upload import CHUNK_SIZE, SESSION_TTL_SEC, ChunkUploadError, ChunkUploadManager
 from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
 from web.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from web.oneclick_jobs import OneClickManager
 from web.retention import RetentionService
+from web.responses import ranged_file_response
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_WEB_ROOT = BASE_DIR.parent / "web_runs"
+DEFAULT_WEB_ROOT = Path(os.environ.get("KINGCLIP_DATA_DIR", str(BASE_DIR.parent / "web_runs")))
 
 logger = logging.getLogger("kingclip.upload")
 
-VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v", ".webm"}
 AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
-MAX_FILE_MB = 2048
+MAX_FILE_MB = int(os.environ.get("KINGCLIP_MAX_FILE_MB", "2048"))
 # 单次请求的总量上限。线上传输慢，放太大会让手机白等到超时。
 # 可用环境变量覆盖，改部署配置不用改代码。
-MAX_REQUEST_MB = int(os.environ.get("KINGCLIP_MAX_REQUEST_MB", "1200"))
+MAX_REQUEST_MB = int(os.environ.get("KINGCLIP_MAX_REQUEST_MB", "8192"))
 
 
 def _log_upload(
@@ -119,7 +120,7 @@ async def _save_upload(
                     fh.close()
                     target.unlink(missing_ok=True)
                     raise HTTPException(
-                        413, f"本次上传总量超过 {MAX_REQUEST_MB}MB，请压缩后再试"
+                        413, "本次素材总量超过服务器可处理范围，请减少素材后再试"
                     )
             fh.write(chunk)
     if size == 0:
@@ -138,11 +139,13 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     db = Database(root / "kingclip.db")
     manager = JobManager(output_dir, db=db)
     auth = AuthService(db)
-    retention = RetentionService(db, work_root=root)
-    oneclick_manager = OneClickManager(db, root / 'oneclick')
     chunk_manager = ChunkUploadManager(
         root, max_file_bytes=MAX_FILE_MB * 1024 * 1024
     )
+    retention = RetentionService(
+        db, work_root=root, upload_manager=chunk_manager, upload_ttl_sec=SESSION_TTL_SEC
+    )
+    oneclick_manager = OneClickManager(db, root / "oneclick")
     # 键必须带 user_id 前缀：提交标识由客户端生成，全局不唯一。
     # 不加前缀会让用户 B 用相同 key 拿到用户 A 的任务快照。
     submissions: dict[str, str | None] = {}
@@ -181,6 +184,26 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         """当前请求者的归属 ID：登录了用 user_id，否则空串（匿名）。"""
         user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
         return user.id if user is not None else ""
+
+    def attach_upload_session(
+        session_id: str, user_id: str, target_dir: Path, budget: list[int], prefix: str = ""
+    ) -> Path:
+        """Attach a verified upload to a job without duplicating disk usage."""
+        try:
+            session = chunk_manager.get(session_id, user_id)
+            source = chunk_manager.merged_path(session_id=session_id, user_id=user_id)
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        budget[0] += source.stat().st_size
+        if budget[0] > budget[1]:
+            raise HTTPException(413, "本次素材总量超过服务器可处理范围，请减少素材后再试")
+        target = target_dir / f"{prefix}{session_id}_{session.filename}"
+        try:
+            return chunk_manager.attach(
+                session_id=session_id, user_id=user_id, destination=target
+            )
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/oneclick", status_code=202)
     async def one_click(
@@ -241,28 +264,15 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             ]
             # 分片上传的文件：拷进本任务目录，避免依赖会话目录的清理时机
             for sid in session_ids:
-                try:
-                    src = chunk_manager.merged_path(session_id=sid, user_id=user.id)
-                except ChunkUploadError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-                target = batch / f"{sid}_{src.name}"
-                shutil.copyfile(src, target)
-                budget[0] += target.stat().st_size
-                video_paths.append(target)
+                video_paths.append(attach_upload_session(sid, user.id, batch, budget))
             if reference is not None:
                 reference_path = await _save_upload(
                     reference, batch, VIDEO_SUFFIXES, budget=budget
                 )
             else:
-                try:
-                    src = chunk_manager.merged_path(
-                        session_id=reference_session, user_id=user.id
-                    )
-                except ChunkUploadError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-                reference_path = batch / f"ref_{src.name}"
-                shutil.copyfile(src, reference_path)
-                budget[0] += reference_path.stat().st_size
+                reference_path = attach_upload_session(
+                    reference_session, user.id, batch, budget, prefix="reference_"
+                )
             total_bytes = budget[0]
 
             job = oneclick_manager.submit(
@@ -352,21 +362,21 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         raise HTTPException(410, "成片文件已被清理")
 
     @app.get("/api/oneclick/{job_id}/video")
-    def one_click_video(job_id: str, request: Request) -> FileResponse:
-        return FileResponse(
-            _oneclick_output(job_id, request),
+    def one_click_video(job_id: str, request: Request) -> Response:
+        return ranged_file_response(
+            _oneclick_output(job_id, request), request,
             media_type="video/mp4",
             filename=f"kingclip_oneclick_{job_id}.mp4",
-            content_disposition_type="inline",
+            disposition="inline",
         )
 
     @app.get("/api/oneclick/{job_id}/download")
-    def one_click_download(job_id: str, request: Request) -> FileResponse:
-        return FileResponse(
-            _oneclick_output(job_id, request),
+    def one_click_download(job_id: str, request: Request) -> Response:
+        return ranged_file_response(
+            _oneclick_output(job_id, request), request,
             media_type="video/mp4",
             filename=f"kingclip_oneclick_{job_id}.mp4",
-            content_disposition_type="attachment",
+            disposition="attachment",
         )
 
     # ---------- 分片上传：大文件不再要求用户压缩 ----------
@@ -395,12 +405,34 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
         if user is None:
             raise HTTPException(401, "请先登录后再上传")
-        data = await request.body()
-        if not data:
-            raise HTTPException(400, "分片内容为空")
+        try:
+            expected = chunk_manager.expected_chunk_size(session_id, user.id, index)
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        raw_length = request.headers.get("content-length")
+        if raw_length:
+            try:
+                if int(raw_length) != expected:
+                    raise HTTPException(400, "文件传输不完整，请重试")
+            except ValueError as exc:
+                raise HTTPException(400, "上传请求格式不正确") from exc
+        # Bound memory per request; never buffer an unbounded request body.
+        data = bytearray()
+        async for block in request.stream():
+            if not block:
+                continue
+            if len(data) + len(block) > expected:
+                raise HTTPException(413, "文件传输异常，请重试")
+            data.extend(block)
+        if len(data) != expected:
+            raise HTTPException(400, "文件没有完整送达，请重试")
         try:
             return chunk_manager.put_chunk(
-                session_id=session_id, user_id=user.id, index=index, data=data
+                session_id=session_id,
+                user_id=user.id,
+                index=index,
+                data=bytes(data),
+                expected_sha256=request.headers.get("x-chunk-sha256", ""),
             )
         except ChunkUploadError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -511,32 +543,20 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             # 大文件先通过分片接口传完；这里仅把已合并的文件接入原剪辑流程。
             # 单片大小受 ChunkUploadManager 的 2GB 上限保护，不受单次 HTTP 请求上限影响。
             for sid in video_session_ids:
-                try:
-                    src = chunk_manager.merged_path(session_id=sid, user_id=user.id)
-                except ChunkUploadError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-                target = batch / f"{sid}_{src.name}"
-                shutil.copyfile(src, target)
-                video_paths.append(target)
+                video_paths.append(attach_upload_session(sid, user.id, batch, budget))
 
             bgm_path: Path | None = None
             bgm_source = ""
             if bgm_audio_session:
-                try:
-                    raw = chunk_manager.merged_path(
-                        session_id=bgm_audio_session, user_id=user.id
-                    )
-                except ChunkUploadError as exc:
-                    raise HTTPException(400, str(exc)) from exc
+                raw = attach_upload_session(
+                    bgm_audio_session, user.id, batch, budget, prefix="bgm_"
+                )
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "自定义音频"
             elif bgm_video_session:
-                try:
-                    raw = chunk_manager.merged_path(
-                        session_id=bgm_video_session, user_id=user.id
-                    )
-                except ChunkUploadError as exc:
-                    raise HTTPException(400, str(exc)) from exc
+                raw = attach_upload_session(
+                    bgm_video_session, user.id, batch, budget, prefix="bgm_"
+                )
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "从参考视频提取"
             elif bgm_audio is not None and bgm_audio.filename:
@@ -596,22 +616,20 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         return job.output_path
 
     @app.get("/api/jobs/{job_id}/video")
-    def get_video(job_id: str, request: Request, edit: int = 0) -> FileResponse:
+    def get_video(job_id: str, request: Request, edit: int = 0) -> Response:
         job = _owned_job(job_id, request)
         target = _pick_output(job, bool(edit))
         if target is None:
             raise HTTPException(404, "成片还没准备好")
         if not target.exists():
             raise HTTPException(410, "成片文件已被清理")
-        return FileResponse(
-            target,
-            media_type="video/mp4",
-            filename=f"kingclip_{job_id}.mp4",
-            content_disposition_type="inline",
+        return ranged_file_response(
+            target, request, media_type="video/mp4",
+            filename=f"kingclip_{job_id}.mp4", disposition="inline",
         )
 
     @app.get("/api/jobs/{job_id}/sources/{source_id}/video")
-    def get_source_video(job_id: str, source_id: str, request: Request) -> FileResponse:
+    def get_source_video(job_id: str, source_id: str, request: Request) -> Response:
         job = _owned_job(job_id, request)
         if job.status != "done":
             raise HTTPException(404, "原始素材不可用")
@@ -631,24 +649,21 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         if not source_path.is_file():
             raise HTTPException(410, "原始素材已不可用")
         source = job.sources[source_index]
-        return FileResponse(
-            source_path,
+        return ranged_file_response(
+            source_path, request,
             media_type=mimetypes.guess_type(source.filename)[0] or "application/octet-stream",
-            filename=source.filename,
-            content_disposition_type="inline",
+            filename=source.filename, disposition="inline",
         )
 
     @app.get("/api/jobs/{job_id}/download")
-    def download(job_id: str, request: Request, edit: int = 0) -> FileResponse:
+    def download(job_id: str, request: Request, edit: int = 0) -> Response:
         job = _owned_job(job_id, request)
         target = _pick_output(job, bool(edit))
         if target is None or not target.exists():
             raise HTTPException(404, "成片还没准备好")
-        return FileResponse(
-            target,
-            media_type="video/mp4",
-            filename=f"kingclip_{job_id}.mp4",
-            content_disposition_type="attachment",
+        return ranged_file_response(
+            target, request, media_type="video/mp4",
+            filename=f"kingclip_{job_id}.mp4", disposition="attachment",
         )
 
     app.mount("/", StaticFiles(directory=BASE_DIR / "static", html=True), name="static")

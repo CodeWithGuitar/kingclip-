@@ -44,12 +44,16 @@ class RetentionService:
         retention_days: int = RETENTION_DAYS,
         interval_sec: float = 3600.0,
         clock: Callable[[], float] = time.time,
+        upload_manager=None,
+        upload_ttl_sec: int = 24 * 3600,
     ) -> None:
         self.db = db
         self.work_root = Path(work_root)
         self.retention_days = int(retention_days)
         self.interval_sec = float(interval_sec)
         self.clock = clock
+        self.upload_manager = upload_manager
+        self.upload_ttl_sec = int(upload_ttl_sec)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._log_path = self.work_root / "logs" / "retention.log"
@@ -62,14 +66,21 @@ class RetentionService:
     def sweep(self) -> dict:
         """执行一次清理，返回统计结果。可重复调用，幂等。"""
         now = self.clock()
-        stats = {"media": 0, "jobs": 0, "sessions": 0, "oauth_states": 0, "bytes_freed": 0}
+        stats = {
+            "media": 0, "jobs": 0, "sessions": 0, "oauth_states": 0,
+            "upload_sessions": 0, "bytes_freed": 0,
+        }
 
         stats["media"] = self._sweep_media(now, stats)
+        if self.upload_manager is not None:
+            stats["upload_sessions"] = self.upload_manager.sweep_expired(
+                ttl_sec=self.upload_ttl_sec
+            )
         stats["jobs"] = self._sweep_jobs(now, stats)
         stats["sessions"] = self._sweep_sessions(now)
         stats["oauth_states"] = self._sweep_oauth_states(now)
 
-        if any(stats[k] for k in ("media", "jobs")):
+        if any(stats[k] for k in ("media", "jobs", "upload_sessions")):
             self._audit({"event": "sweep", "at": now, **stats})
         return stats
 
