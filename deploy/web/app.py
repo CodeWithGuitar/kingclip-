@@ -440,16 +440,30 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     @app.post("/api/jobs")
     async def create_job(
         request: Request,
-        videos: list[UploadFile] = File(...),
+        videos: list[UploadFile] = File(default=[]),
         bgm_audio: UploadFile | None = File(None),
         bgm_video: UploadFile | None = File(None),
+        video_sessions: str = Form(""),
+        bgm_audio_session: str = Form(""),
+        bgm_video_session: str = Form(""),
         anchor: str = Form("kills"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        if len(videos) > MAX_VIDEOS:
+        video_session_ids = [
+            sid.strip() for sid in (video_sessions or "").split(",") if sid.strip()
+        ]
+        if len(videos) + len(video_session_ids) > MAX_VIDEOS:
             raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
+        if not videos and not video_session_ids:
+            raise HTTPException(400, "没有上传任何视频")
+        if (
+            (bgm_audio_session and bgm_video_session)
+            or (bgm_audio_session and bgm_audio is not None and bgm_audio.filename)
+            or (bgm_video_session and bgm_video is not None and bgm_video.filename)
+        ):
+            raise HTTPException(400, "背景音乐只能选择一种上传方式")
         if anchor not in ANCHORS:
             raise HTTPException(400, f"未知的识别方式: {anchor}")
         if kill_pre < 0 or kill_post < 0:
@@ -494,10 +508,38 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 await _save_upload(u, batch, VIDEO_SUFFIXES, budget=budget)
                 for u in videos
             ]
+            # 大文件先通过分片接口传完；这里仅把已合并的文件接入原剪辑流程。
+            # 单片大小受 ChunkUploadManager 的 2GB 上限保护，不受单次 HTTP 请求上限影响。
+            for sid in video_session_ids:
+                try:
+                    src = chunk_manager.merged_path(session_id=sid, user_id=user.id)
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                target = batch / f"{sid}_{src.name}"
+                shutil.copyfile(src, target)
+                video_paths.append(target)
 
             bgm_path: Path | None = None
             bgm_source = ""
-            if bgm_audio is not None and bgm_audio.filename:
+            if bgm_audio_session:
+                try:
+                    raw = chunk_manager.merged_path(
+                        session_id=bgm_audio_session, user_id=user.id
+                    )
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                bgm_path = extract_audio(raw, batch / "bgm.m4a")
+                bgm_source = "自定义音频"
+            elif bgm_video_session:
+                try:
+                    raw = chunk_manager.merged_path(
+                        session_id=bgm_video_session, user_id=user.id
+                    )
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                bgm_path = extract_audio(raw, batch / "bgm.m4a")
+                bgm_source = "从参考视频提取"
+            elif bgm_audio is not None and bgm_audio.filename:
                 raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES, budget=budget)
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "自定义音频"
