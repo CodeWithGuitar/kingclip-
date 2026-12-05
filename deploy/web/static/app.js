@@ -252,7 +252,7 @@ async function uploadJob(form, submissionKey) {
     let completedBytes = 0;
 
     for (const item of uploadItems) {
-      setStatus(`正在分片上传：${item.label}`);
+      setStatus(`正在上传：${item.label}`);
       const sessionId = await chunkUploadFile(item.file, {
         onProgress: (chunkDone, chunkTotal) => {
           const currentFileBytes = Math.min(item.file.size, chunkDone * CHUNK_SIZE);
@@ -261,7 +261,7 @@ async function uploadJob(form, submissionKey) {
             : 0;
           $("upload-progress").value = percent;
           $("upload-progress-label").textContent =
-            `${item.label} · ${percent}%（分片 ${chunkDone}/${chunkTotal}）`;
+            `${item.label} · ${percent}%`;
         },
       });
       if (item.kind === "video") videoSessions.push(sessionId);
@@ -1852,7 +1852,7 @@ function uploadOneClick(form, onProgress) {
     });
     // 只有网络层失败才走这里；服务端返回 4xx/5xx 走 load
     xhr.addEventListener("error", () => reject(new Error(
-      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传。",
+      "上传中断，请检查网络后重试。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.addEventListener("timeout", () => reject(new Error("上传超时，请检查网络后重试")));
@@ -1970,7 +1970,7 @@ oneClickRun.addEventListener("click", async () => {
             const pct = Math.round((chunkDone / chunkTotal) * 100);
             $("oneclick-progress-bar").style.width = `${pct}%`;
             $("oneclick-stage").textContent =
-              `正在上传${label} ${pct}%（分片 ${chunkDone}/${chunkTotal}）`;
+              `正在上传${label} ${pct}%`;
           },
         });
         sessions.push(sid);
