@@ -489,13 +489,37 @@ def build_spans_motion(
     return [SourceSpan(video=target, start=w.start, end=w.end) for w in windows]
 
 
+# 参考视频开头「连续多个」短于此值的镜头视为误判（加载画面、黑屏切换）。
+# 实测 hy_jinchan_triple 开头是 0.4/0.4 两个碎片，而真实长镜头是 26 秒。
+# 单个短镜头是合法的快节奏剪辑，所以只有连续 2 个以上才过滤。
+MIN_REFERENCE_SHOT = 0.8
+MIN_CONSECUTIVE_FRAGMENTS = 2
+
+
 def reference_durations(profile: StyleProfile, *, skip_tail: bool = True) -> list[float]:
     """取参考视频的镜头时长序列。
 
     默认丢掉最后一段：成片的最后一个镜头常被截断（视频结尾没剪干净），
     照搬会让成片以半截镜头收尾。
+
+    同时过滤掉「开头极短镜头」：游戏录屏开头的加载画面、黑屏切换常在
+    0.3~1 秒内连续跳变，会被切点检测当成真实切点。
+    实测 hy_jinchan_triple 的前 0.4/0.8 秒就是这种误判，
+    直接用会让成片被压成 0.4 秒一镜的碎切。
     """
     durations = list(profile.shot_durations)
+    # 丢掉开头「连续多个」极短镜头：游戏录屏开头的加载/黑屏跳变
+    # 会被切点检测当成真实切点，照搬会让成片变成 0.4 秒一镜的碎切。
+    # 只在连续出现 MIN_CONSECUTIVE_FRAGMENTS 个以上时才判为误判——
+    # 单个短镜头是合法的快节奏剪辑，不能误删。
+    fragments = 0
+    while (
+        fragments < len(durations)
+        and durations[fragments] < MIN_REFERENCE_SHOT
+    ):
+        fragments += 1
+    if fragments >= MIN_CONSECUTIVE_FRAGMENTS:
+        durations = durations[fragments:]
     if skip_tail and len(durations) > 2:
         durations = durations[:-1]
     return durations
