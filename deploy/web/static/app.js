@@ -66,7 +66,7 @@ function renderVideoList() {
 }
 
 function addVideos(files) {
-  const incoming = Array.from(files).filter((f) => f.type.startsWith("video/") || /\.(mp4|mov|mkv|avi|flv|m4v)$/i.test(f.name));
+  const incoming = Array.from(files).filter((f) => f.type.startsWith("video/") || /\.(mp4|mov|mkv|avi|flv|m4v|webm)$/i.test(f.name));
   const seen = new Set(state.videos.map((f) => f.name + f.size));
   for (const file of incoming) {
     const key = file.name + file.size;
@@ -79,18 +79,12 @@ function addVideos(files) {
     state.videos = state.videos.slice(0, 8);
     setStatus("一次最多 8 段，已截断");
   }
-  // 主剪辑入口会对超过 20MB 的素材真正启用分片上传。
-  const totalMb = state.videos.reduce((sum, f) => sum + f.size, 0) / 1048576;
   const hint = $("upload-size-hint");
   if (hint) {
-    if (totalMb > 20) {
-      hint.textContent =
-        `已选 ${totalMb.toFixed(0)}MB，将自动分成 5MB 小块上传，断线可从断点继续，无需整份重传。`;
-      hint.classList.add("dz-warn-active");
-    } else {
-      hint.textContent = "线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。";
-      hint.classList.remove("dz-warn-active");
-    }
+    hint.textContent = state.videos.length
+      ? "已选 " + state.videos.length + " 段录屏，点击开始剪辑即可。"
+      : "选择录屏后即可开始剪辑。";
+    hint.classList.remove("dz-warn-active");
   }
   renderVideoList();
   if (typeof syncOneClickButton === "function") syncOneClickButton();
