@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=upload-ux-03" />
+<link rel="stylesheet" href="/style.css?v=upload-ux-04" />
 </head>
 <body>
 <header class="topbar">
@@ -194,6 +194,17 @@
     </div>
   </section>
 
+  <!-- 操作 -->
+  <div class="actions">
+    <button id="start-btn" class="primary" disabled>开始剪辑</button>
+    <div class="upload-progress hidden" id="upload-progress-wrap">
+      <progress id="upload-progress" max="100" value="0" aria-label="上传进度"></progress>
+      <span id="upload-progress-label"></span>
+    </div>
+    <span class="status" id="status-text"></span>
+  </div>
+
+
   <!-- 一键精剪：参考视频决定风格，素材决定内容 -->
   <section class="card oneclick-card" id="step-oneclick">
     <div class="card-head">
@@ -225,16 +236,6 @@
     </div>
   </section>
 
-
-  <!-- 操作 -->
-  <div class="actions">
-    <button id="start-btn" class="primary" disabled>开始剪辑</button>
-    <div class="upload-progress hidden" id="upload-progress-wrap">
-      <progress id="upload-progress" max="100" value="0" aria-label="上传进度"></progress>
-      <span id="upload-progress-label"></span>
-    </div>
-    <span class="status" id="status-text"></span>
-  </div>
 
   <!-- 进度 -->
   <section class="card hidden" id="step-progress">
