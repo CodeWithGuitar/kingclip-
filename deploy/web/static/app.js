@@ -1708,7 +1708,7 @@ const CHUNK_SIZE = 2 * 1024 * 1024;
 
 function uploadSessionStorageKey(file) {
   // 同一文件重新选择时找回会话；文件名、大小或修改时间变化都会使用新会话。
-  return `kingclip.upload.v1:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+  return `kingclip.upload.v2:${CHUNK_SIZE}:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
 }
 
 async function chunkUploadFile(file, { onProgress, signal } = {}) {
@@ -1722,7 +1722,7 @@ async function chunkUploadFile(file, { onProgress, signal } = {}) {
     const statusResp = await fetch(`/api/upload/${savedSessionId}`, { signal });
     if (statusResp.ok) {
       const candidate = await statusResp.json();
-      if (candidate.filename === file.name && candidate.total_size === file.size) {
+      if (candidate.filename === file.name && candidate.total_size === file.size && candidate.chunk_size === CHUNK_SIZE) {
         sessionId = savedSessionId;
         statusData = candidate;
       } else {
