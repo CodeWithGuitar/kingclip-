@@ -517,8 +517,13 @@ def match_look(sample: np.ndarray, *, top_k: int = 3) -> LookGuess:
     # 偏移幅度极小 → 参考视频基本就是原片，不该硬套任何滤镜。
     # 实测：原片素材相对典型基线也有系统性差异（不同片段饱和度基数不同），
     # 所以不能只靠"是否为零"判断，必须有幅度阈值。
+    #
+    # 置信度必须低于 LOW_CONFIDENCE_THRESHOLD：这里表达的是
+    #「没有识别出该套哪个滤镜」，而不是「很确定是原片」。
+    # 下游用置信度与阈值比较来决定要不要套滤镜，若这里给高置信度，
+    # 轻微滤镜就会被误判成原片并被原样套用——正是这个测试要守住的线。
     if obs_norm < _ORIGINAL_OFFSET_LIMIT:
-        return LookGuess("original", "原片", 0.85, [], round(obs_norm, 4))
+        return LookGuess("original", "原片", 0.05, [], round(obs_norm, 4))
 
     # 用余弦相似度而不是欧氏距离：
     # 幅度受素材本身影响很大（同一局游戏不同片段的饱和度基数不同），
