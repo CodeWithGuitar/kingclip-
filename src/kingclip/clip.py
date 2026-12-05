@@ -417,7 +417,8 @@ def cut_segment(
         "-map", "0:v:0", "-map", "0:a?",
         *filter_args,
         *audio_args,
-        "-c:v", "libx264", "-preset", config.preset, "-crf", str(config.crf),
+        # 走编码器降级链：云端沙箱的 ffmpeg 可能没有 libx264
+        *_encoder_args(config),
         *rate_args,
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", config.audio_bitrate, "-ac", "2",
