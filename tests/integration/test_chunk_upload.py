@@ -201,6 +201,45 @@ def test_api_status_supports_resume(client):
     assert status["complete"] is False
 
 
+
+
+def test_main_jobs_accept_chunked_video_sessions(client, tmp_path):
+    """主工作台的「开始剪辑」必须能接收已分片合并的视频。"""
+    payload = b"chunked-main-upload-" * 4096
+    start = client.post(
+        "/api/upload/start",
+        json={"filename": "main-flow.mp4", "total_size": len(payload)},
+    )
+    assert start.status_code == 200, start.text
+    session_id = start.json()["session_id"]
+
+    chunk = client.post(
+        f"/api/upload/{session_id}/chunk/0",
+        content=payload,
+    )
+    assert chunk.status_code == 200, chunk.text
+    complete = client.post(f"/api/upload/{session_id}/complete")
+    assert complete.status_code == 200, complete.text
+
+    response = client.post(
+        "/api/jobs",
+        data={"video_sessions": session_id, "anchor": "kills"},
+        headers={"Idempotency-Key": "main-flow-chunked-test"},
+    )
+    assert response.status_code == 202, response.text
+
+    copied_files = list((tmp_path / "web" / "uploads").glob("*/*.mp4"))
+    assert len(copied_files) == 1
+    assert copied_files[0].read_bytes() == payload
+
+
+def test_chunk_upload_accepts_audio_assets(tmp_path):
+    """主剪辑流程选择背景音乐时，也能通过同一分片接口传送。"""
+    mgr = ChunkUploadManager(tmp_path, max_file_bytes=100 * 1024 * 1024)
+    session = mgr.start(user_id="u1", filename="bgm.mp3", total_size=2048)
+    assert session.filename == "bgm.mp3"
+
+
 def test_oneclick_accepts_chunk_sessions(client):
     """分片上传的文件必须能直接用于一键精剪。"""
     payload = b"w" * (1024 * 64)

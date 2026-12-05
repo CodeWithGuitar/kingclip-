@@ -79,13 +79,13 @@ function addVideos(files) {
     state.videos = state.videos.slice(0, 8);
     setStatus("一次最多 8 段，已截断");
   }
-  // 线上传输约 1MB/s，过大的文件大概率传到一半断开，提前提醒而不是让用户白等
+  // 主剪辑入口会对超过 20MB 的素材真正启用分片上传。
   const totalMb = state.videos.reduce((sum, f) => sum + f.size, 0) / 1048576;
   const hint = $("upload-size-hint");
   if (hint) {
-    if (totalMb > 200) {
+    if (totalMb > 20) {
       hint.textContent =
-        `已选 ${totalMb.toFixed(0)}MB，将自动分片上传，断线可从断点继续，无需压缩。`;
+        `已选 ${totalMb.toFixed(0)}MB，将自动分成 5MB 小块上传，断线可从断点继续，无需整份重传。`;
       hint.classList.add("dz-warn-active");
     } else {
       hint.textContent = "线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。";
@@ -225,18 +225,76 @@ $("start-btn").addEventListener("click", async () => {
   }
 });
 
-function uploadJob(form, submissionKey) {
+async function uploadJob(form, submissionKey) {
+  const isFile = (value) => value
+    && typeof value.name === "string"
+    && typeof value.size === "number"
+    && typeof value.slice === "function";
+  const videos = form.getAll("videos").filter(isFile);
+  const bgmAudio = isFile(form.get("bgm_audio")) ? form.get("bgm_audio") : null;
+  const bgmVideo = isFile(form.get("bgm_video")) ? form.get("bgm_video") : null;
+  const totalBytes = [...videos, bgmAudio, bgmVideo]
+    .filter(Boolean)
+    .reduce((sum, file) => sum + file.size, 0);
+
+  let requestForm = form;
+  if (totalBytes > 20 * 1024 * 1024) {
+    // 关键：主按钮之前没有调用分片程序，只是提示用户「已启用分片」。
+    // 现在主剪辑和一键精剪共用同一套真正的分片上传接口。
+    const uploadItems = [
+      ...videos.map((file, index) => ({ kind: "video", file, label: `录屏 ${index + 1}` })),
+      ...(bgmAudio ? [{ kind: "audio", file: bgmAudio, label: "背景音乐" }] : []),
+      ...(bgmVideo ? [{ kind: "bgmVideo", file: bgmVideo, label: "音乐参考视频" }] : []),
+    ];
+    const videoSessions = [];
+    let bgmAudioSession = "";
+    let bgmVideoSession = "";
+    let completedBytes = 0;
+
+    for (const item of uploadItems) {
+      setStatus(`正在分片上传：${item.label}`);
+      const sessionId = await chunkUploadFile(item.file, {
+        onProgress: (chunkDone, chunkTotal) => {
+          const currentFileBytes = Math.min(item.file.size, chunkDone * CHUNK_SIZE);
+          const percent = totalBytes > 0
+            ? Math.floor(((completedBytes + currentFileBytes) / totalBytes) * 100)
+            : 0;
+          $("upload-progress").value = percent;
+          $("upload-progress-label").textContent =
+            `${item.label} · ${percent}%（分片 ${chunkDone}/${chunkTotal}）`;
+        },
+      });
+      if (item.kind === "video") videoSessions.push(sessionId);
+      else if (item.kind === "audio") bgmAudioSession = sessionId;
+      else if (item.kind === "bgmVideo") bgmVideoSession = sessionId;
+      completedBytes += item.file.size;
+    }
+
+    // 大文件本身已经分片送达；这个请求只提交几个会话编号和剪辑设置。
+    requestForm = new FormData();
+    for (const [key, value] of form.entries()) {
+      if (key === "videos" || key === "bgm_audio" || key === "bgm_video") continue;
+      requestForm.append(key, value);
+    }
+    requestForm.append("video_sessions", videoSessions.join(","));
+    if (bgmAudioSession) requestForm.append("bgm_audio_session", bgmAudioSession);
+    if (bgmVideoSession) requestForm.append("bgm_video_session", bgmVideoSession);
+  }
+
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/jobs");
     xhr.setRequestHeader("Idempotency-Key", submissionKey);
     xhr.upload.addEventListener("progress", (event) => {
-      if (event.lengthComputable) {
+      if (event.lengthComputable && requestForm === form) {
         const percent = Math.floor((event.loaded / event.total) * 100);
         $("upload-progress").value = percent;
         $("upload-progress-label").textContent =
           `${fmtBytes(event.loaded)} / ${fmtBytes(event.total)} · ${percent}%`;
         setStatus("正在上传…");
+      } else if (requestForm !== form) {
+        $("upload-progress").value = 100;
+        $("upload-progress-label").textContent = "素材已传完，正在提交剪辑任务…";
       } else {
         $("upload-progress").removeAttribute("value");
         $("upload-progress-label").textContent = `已发送 ${fmtBytes(event.loaded)}`;
@@ -257,13 +315,11 @@ function uploadJob(form, submissionKey) {
       }
       resolve(data);
     });
-    // 网络层失败：区分「文件太大/网络慢」和「真断网」，给出可操作建议
     xhr.addEventListener("error", () => reject(new Error(
-      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传，"
-      + "也不会产生重复任务。",
+      "连接服务器时中断，服务器没有返回完整结果。请检查网络后重试。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
-    xhr.send(form);
+    xhr.send(requestForm);
   });
 }
 
