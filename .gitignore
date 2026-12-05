@@ -57,6 +57,19 @@ tmp/
 # Web demo 运行产物
 web_runs/
 
-# 交接资料包（文档 + 截图 + ZIP，不入库）
-handoff/
-deploy/
+# 交接资料包（截图 + ZIP 等大文件产物不入库，Markdown 文档入库）
+handoff/*.png
+handoff/*.jpg
+handoff/*.zip
+handoff/screenshots/
+handoff/KingClip_交接包_2026-12-04/
+
+# 部署目录：源码与配置入库（线上运行的就是这一份），
+# 但构建产物与运行数据不入库
+deploy/**/__pycache__/
+deploy/**/*.pyc
+deploy/src/kingclip.egg-info/
+deploy/web_runs/
+deploy/.venv/
+deploy/**/*.db
+deploy/**/*.sqlite3
