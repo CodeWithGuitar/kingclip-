@@ -78,6 +78,19 @@ class OneClickResult:
         }
 
 
+def _has_audio_stream(path: Path) -> bool:
+    """探测文件里有没有音轨。"""
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "a",
+        "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool((proc.stdout or "").strip())
+
+
 def extract_reference_audio(reference: Path, out_audio: Path) -> Path | None:
     """把参考视频的音轨抽出来。失败返回 None（不致命，可以只出画面）。"""
     out_audio.parent.mkdir(parents=True, exist_ok=True)
@@ -387,12 +400,24 @@ def one_click_refine(
             notes.append("参考视频没有可用音轨，成片只保留游戏原声。")
         else:
             mixed = work / "oneclick_mixed.mp4"
+            # 成片可能本身就没有音轨（有些游戏录屏是静音的），
+            # 这时 [0:a] 会让整条混音命令失败，必须先探测。
+            has_game_audio = _has_audio_stream(final)
+            if has_game_audio:
+                graph = (
+                    "[0:a]volume=0.35[game];[1:a]volume=0.60[ref];"
+                    "[game][ref]amix=inputs=2:duration=first[a]"
+                )
+                map_audio = "[a]"
+            else:
+                graph = "[1:a]volume=0.85[a]"
+                map_audio = "[a]"
+                notes.append("原始录屏没有音轨，成片只使用参考视频的音乐。")
             cmd = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
                 "-i", str(final), "-i", str(audio),
-                "-filter_complex",
-                "[0:a]volume=0.35[game];[1:a]volume=0.60[ref];[game][ref]amix=inputs=2:duration=first[a]",
-                "-map", "0:v", "-map", "[a]",
+                "-filter_complex", graph,
+                "-map", "0:v", "-map", map_audio,
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                 "-shortest", "-movflags", "+faststart",
                 str(mixed),
@@ -403,6 +428,26 @@ def one_click_refine(
                 notes.append("已混入参考视频的音乐。")
             else:
                 notes.append("混入参考音乐失败，成片只保留游戏原声。")
+
+    if not _has_audio_stream(final):
+        # 没有音轨的 MP4 在部分手机播放器上会出问题。
+        # 补一条静音轨，保证文件结构完整；并在 notes 里说明。
+        silent = work / "oneclick_silent.mp4"
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-i", str(final),
+            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+            "-shortest", "-movflags", "+faststart",
+            str(silent),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+        if proc.returncode == 0 and silent.exists() and silent.stat().st_size > 0:
+            final = silent
+            notes.append("成片没有可用音轨，已补一条静音轨以保证播放兼容。")
+        else:
+            notes.append("成片没有音轨，且补静音轨失败。")
 
     summary = {
         "source": style.source,
