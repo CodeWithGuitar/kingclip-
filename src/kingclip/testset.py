@@ -59,8 +59,12 @@ class Scenario:
 
 
 def _base_clip(index: int, duration: float, width: int, height: int, fps: int) -> str:
-    """生成一段区分度高的测试画面：不同镜头用不同色调和图案。"""
-    # 每个镜头换一种测试源，保证切点处的画面差异足够明显
+    """生成一段区分度高的测试画面：不同镜头用不同色调和图案。
+
+    仅在没有真实素材时使用。注意：lavfi 测试图案的色彩分布与真实游戏画面
+    差别很大，用它测调色匹配会得出误导性的结论——特征域不一致。
+    正式测试必须通过 source_videos 传入真实素材。
+    """
     sources = [
         "testsrc2",
         "smptebars",
@@ -79,8 +83,50 @@ def _base_clip(index: int, duration: float, width: int, height: int, fps: int) -
     )
 
 
-def build_scenario(scenario: Scenario, out_dir: Path) -> Path:
-    """按场景定义合成一个参考视频。返回文件路径。"""
+def _clip_from_source(
+    source: Path, index: int, duration: float, width: int, height: int, fps: int, out: Path
+) -> None:
+    """从真实素材截一段出来。不同镜头取不同起始位置，保证切点处画面差异明显。"""
+    probe_cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=nw=1:nk=1", str(source),
+    ]
+    proc = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=60)
+    try:
+        total = float((proc.stdout or "0").strip())
+    except ValueError:
+        total = 0.0
+    if total <= duration + 0.5:
+        start = 0.0
+    else:
+        # 把素材按镜头序号错开，避免每个镜头都是同一段画面
+        span = max(0.0, total - duration - 0.2)
+        start = (index * span / max(1, 7)) % max(0.1, span)
+    cmd = [
+        FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{start:.3f}", "-i", str(source),
+        "-t", f"{duration:.3f}",
+        "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+               f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
+        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+        "-an", str(out),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        raise RuntimeError(f"从素材截取失败: {result.stderr[:300]}")
+
+
+def build_scenario(
+    scenario: Scenario,
+    out_dir: Path,
+    *,
+    source_videos: list[Path] | None = None,
+) -> Path:
+    """按场景定义合成一个参考视频。返回文件路径。
+
+    source_videos 传入真实素材时，画面源就是真实游戏画面，
+    这样调色匹配的测试才有意义（特征域与真实参考视频一致）。
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{scenario.id}.mp4"
 
@@ -91,17 +137,23 @@ def build_scenario(scenario: Scenario, out_dir: Path) -> Path:
     parts: list[Path] = []
     for i, dur in enumerate(durations):
         part = out_dir / f"_{scenario.id}_part{i}.mp4"
-        src = _base_clip(i, dur, scenario.width, scenario.height, scenario.fps)
-        cmd = [
-            FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", src,
-            "-t", f"{dur:.3f}",
-            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
-            str(part),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if proc.returncode != 0:
-            raise RuntimeError(f"生成镜头 {i} 失败: {proc.stderr[:300]}")
+        if source_videos:
+            source = source_videos[i % len(source_videos)]
+            _clip_from_source(
+                source, i, dur, scenario.width, scenario.height, scenario.fps, part
+            )
+        else:
+            src = _base_clip(i, dur, scenario.width, scenario.height, scenario.fps)
+            cmd = [
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", src,
+                "-t", f"{dur:.3f}",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+                str(part),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if proc.returncode != 0:
+                raise RuntimeError(f"生成镜头 {i} 失败: {proc.stderr[:300]}")
         parts.append(part)
 
     # 2) 拼接（带转场或硬切）
@@ -387,15 +439,20 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
-def build_all(out_dir: str | Path) -> dict:
+def build_all(
+    out_dir: str | Path,
+    *,
+    source_videos: list[str | Path] | None = None,
+) -> dict:
     """生成全部场景，返回清单（供测试与复现使用）。"""
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
+    sources = [Path(p) for p in (source_videos or [])]
     manifest: dict[str, dict] = {}
     for scenario in SCENARIOS:
         print(f"生成 {scenario.id}：{scenario.title}")
         try:
-            path = build_scenario(scenario, root)
+            path = build_scenario(scenario, root, source_videos=sources or None)
         except Exception as exc:  # noqa: BLE001 - 单个场景失败不阻断其他
             print(f"  失败：{exc}")
             manifest[scenario.id] = {

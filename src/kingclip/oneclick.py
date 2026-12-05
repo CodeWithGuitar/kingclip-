@@ -34,7 +34,11 @@ from pathlib import Path
 from kingclip.clip import ClipConfig
 from kingclip.config import load_pipeline_config
 from kingclip.pipeline import analyze
-from kingclip.refstyle import RefStyleError, analyze_reference
+from kingclip.refstyle import (
+    LOW_CONFIDENCE_THRESHOLD,
+    RefStyleError,
+    analyze_reference,
+)
 from kingclip.restyle import (
     RestyleError,
     build_spans,
@@ -42,6 +46,10 @@ from kingclip.restyle import (
     slice_by_durations,
 )
 from kingclip.timeline import TimelineClip, render_timeline
+
+# 转场识别置信度低于此值就退化成硬切。
+# 低置信度的转场硬套上去只会让成片看起来很怪。
+TRANSITION_CONFIDENCE_THRESHOLD = 0.55
 
 
 class OneClickError(RuntimeError):
@@ -154,6 +162,77 @@ def _find_spans(
     return build_spans(source, meta.duration_sec, result.events, pre=kill_pre, post=kill_post), detail
 
 
+def _plan_transitions(style, output_clip_count: int) -> list[str]:
+    """把参考视频每个切点的转场，按相对位置映射到输出片段之间。
+
+    为什么不能全片统一用"出现最多的那个"：
+    参考视频的转场分布本身就是风格的一部分。全片用同一个转场，
+    等于抹掉了参考视频的节奏特征。
+
+    映射方式：参考第 i 个切点 → 输出第 round(i / (n-1) * (m-1)) 个切点。
+    置信度低于阈值的识别退化成硬切，不硬套错误效果。
+    """
+    from kingclip.looks import TRANSITIONS_BY_ID
+
+    guesses = [g for g in style.transitions if g.xfade]
+    if not guesses or output_clip_count < 2:
+        return ["none"] * max(0, output_clip_count - 1)
+
+    ref_boundaries = len(guesses)
+    out_boundaries = output_clip_count - 1
+    plan: list[str] = []
+    for out_index in range(out_boundaries):
+        # 把输出的切点位置换算回参考时间轴上的位置
+        if out_boundaries == 1:
+            ref_index = 0
+        else:
+            ratio = out_index / (out_boundaries - 1)
+            ref_index = round(ratio * (ref_boundaries - 1))
+        ref_index = max(0, min(ref_boundaries - 1, ref_index))
+        guess = guesses[ref_index]
+        if guess.confidence < TRANSITION_CONFIDENCE_THRESHOLD:
+            plan.append("none")
+            continue
+        # 只接受预设库里真实存在的转场
+        candidate = guess.xfade
+        if candidate in {t.xfade for t in TRANSITIONS_BY_ID.values()}:
+            plan.append(candidate)
+        else:
+            plan.append("none")
+    return plan
+
+
+def _dominant_transition(applied: list[str]) -> str:
+    """出现最多的转场 id，用于结果摘要。"""
+    if not applied:
+        return "none"
+    counts: dict[str, int] = {}
+    for item in applied:
+        counts[item] = counts.get(item, 0) + 1
+    return max(counts, key=lambda k: counts[k])
+
+
+def _describe_transitions(applied: list[str]) -> str:
+    """把实际套用的转场分布写成人能看懂的一句话。"""
+    from kingclip.looks import TRANSITIONS_BY_ID
+
+    if not applied:
+        return "成片只有一段，没有转场。"
+    counts: dict[str, int] = {}
+    for item in applied:
+        counts[item] = counts.get(item, 0) + 1
+    parts = []
+    for key, count in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if key == "none":
+            parts.append(f"硬切×{count}")
+            continue
+        label = next(
+            (t.label for t in TRANSITIONS_BY_ID.values() if t.xfade == key), key
+        )
+        parts.append(f"{label}×{count}")
+    return "实际转场分布：" + "、".join(parts)
+
+
 def one_click_refine(
     sources: list[str | Path],
     reference: str | Path,
@@ -227,9 +306,12 @@ def one_click_refine(
 
     # 3) 按参考节奏切片
     report("select", "正在按参考节奏选择片段")
-    from kingclip.style import analyze_style
 
-    profile = analyze_style(reference_path, detect_slow=False)
+    # 复用 analyze_reference 已经做过的分析，避免对参考视频重复抽帧和算 BPM。
+    # analyze_reference 内部已调用 analyze_style，这里直接用它的结果。
+    profile = style.profile
+    if profile is None:
+        raise OneClickError("参考视频分析结果不完整")
     durations = reference_durations(profile, skip_tail=True)
     if not durations:
         raise OneClickError("参考视频太短，提取不到可复用的镜头节奏")
@@ -242,10 +324,26 @@ def one_click_refine(
         raise OneClickError("素材可用时长不足以匹配参考视频的节奏")
 
     # 4) 套用识别出的滤镜与转场
-    look_id = style.recommended_look or "original"
-    transition_id = style.recommended_transition or "none"
+    # 滤镜：置信度不够就退回原片，不硬套一个可能错的。
+    look_id = "original"
+    if style.look and style.look.confidence >= LOW_CONFIDENCE_THRESHOLD:
+        look_id = style.look.look_id
+    else:
+        notes.append(
+            "参考视频的调色识别置信度不足"
+            f"（{style.look.confidence:.0%}），本次使用原片色调；"
+            "你可以在精剪里手动选择滤镜。"
+            if style.look else "未能识别参考视频的调色，本次使用原片色调。"
+        )
+
+    # 转场：按参考时间轴上的相对位置逐个映射，而不是全片统一用出现最多的那个。
+    # 低置信度的识别退化成硬切，避免硬套错误效果。
+    transition_plan = _plan_transitions(style, len(slices))
+    applied_transitions: list[str] = []
     clips: list[TimelineClip] = []
     for index, item in enumerate(slices):
+        trans_id = transition_plan[index] if index < len(transition_plan) else "none"
+        applied_transitions.append(trans_id)
         clips.append(
             TimelineClip(
                 clip_id=f"oc{index:03d}",
@@ -255,9 +353,10 @@ def one_click_refine(
                 speed=float(getattr(item, "speed", 1.0) or 1.0),
                 look=look_id,
                 # 最后一段没有下一段，不给转场
-                transition=transition_id if index < len(slices) - 1 else "none",
+                transition=trans_id if index < len(slices) - 1 else "none",
             )
         )
+    notes.append(_describe_transitions(applied_transitions))
 
     # 5) 渲染
     report("render", "正在渲染成片")
@@ -322,7 +421,7 @@ def one_click_refine(
         clip_count=rendered.clip_count,
         reference_summary=summary,
         applied_look=look_id,
-        applied_transition=transition_id,
+        applied_transition=_dominant_transition(applied_transitions),
         notes=notes,
     )
 
