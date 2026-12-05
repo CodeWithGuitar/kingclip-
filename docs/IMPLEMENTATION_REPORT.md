@@ -274,3 +274,40 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 ### Rollback
 
 分支 `fix/oneclick-anchor-and-upload` 的 7 个提交可整体回滚；主分支 `main` 保持 `e3654f3` 未动。
+
+## 分片上传：解决大文件上传中断（2026-12-05）
+
+**Scope:** 用户反馈「之前手机能传五六百 MB，现在 56MB 就断」。不要求用户压缩视频。
+
+### 根因（两层）
+
+1. **第一层（已修）**：安全中间件用了 `BaseHTTPMiddleware`，它把请求体包进
+   `_CachedRequest`，大文件上传时整份进内存缓存 → 56MB 上传中断。
+   改成纯 ASGI 中间件后，56MB 实测 32 秒上传成功。
+2. **第二层（本次修复）**：即使没有中间件，单个 500MB 的 multipart 请求
+   在线上约 1.2MB/s 的速度下要传 7 分钟。移动网络在这种时长下必然抖动，
+   而且**中断后整份文件从头重传**——这才是「五六百 MB 传不了」的根本原因。
+
+### Changes
+
+- `web/chunk_upload.py`：分片会话管理（5MB/片）
+  - `start` 建会话、`put_chunk` 收分片、`complete` 合并校验
+  - `get` 返回已收分片序号 → 客户端据此续传
+  - 会话按 `user_id` 隔离，路径穿越与文件大小校验，TTL 清理
+- `POST /api/upload/start`、`/{id}/chunk/{n}`、`/{id}/complete`、`GET /{id}`
+- `/api/oneclick` 支持 `video_sessions` / `reference_session`，不再只吃 multipart
+- 前端超过 20MB 自动分片；同片失败重试 3 次；重连先查已收分片
+- 去掉所有「请压缩到 100MB/200MB」的劝退文案
+
+### Validation
+
+- `pytest` — **699 passed**；`ruff` 零告警
+- `tests/integration/test_chunk_upload.py` 15 项：往返、续传、幂等、归属隔离、
+  路径穿越、过期清理、HTTP 全流程
+- 线上实测 315MB 文件：建会话成功、64 片；中断在 38/64 片后，
+  状态查询确认已收 190MB 完好保留，续传只补剩余分片
+
+### Not validated
+
+- 真机未测（无 Android/iOS 设备）
+- 云端实测速度约 0.35MB/s，比本机到云端的 1.2MB/s 慢，完整 315MB 需要较长时间
