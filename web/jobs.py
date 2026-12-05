@@ -222,10 +222,21 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def get_by_submission_key(self, submission_key: str) -> Job | None:
+    def get_by_submission_key(self, submission_key: str, user_id: str = "") -> Job | None:
+        """按提交标识找已有任务。
+
+        user_id 必须一起比对：提交标识是客户端生成的，全局不唯一。
+        只按 key 查会让用户 B 用相同 key 拿到用户 A 的任务快照
+        （原片文件名、片段标签、user_id 都泄露）。
+        """
         with self._lock:
             return next(
-                (job for job in self._jobs.values() if job.submission_key == submission_key),
+                (
+                    job
+                    for job in self._jobs.values()
+                    if job.submission_key == submission_key
+                    and (job.user_id or "") == (user_id or "")
+                ),
                 None,
             )
 

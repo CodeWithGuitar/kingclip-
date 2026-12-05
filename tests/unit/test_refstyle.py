@@ -163,8 +163,13 @@ def test_transitions_have_valid_xfade(reference_video):
 # ---------- API ----------
 @pytest.fixture()
 def client(tmp_path):
+    """参考分析是重资源操作，必须登录后才能调用。"""
     app = create_app(tmp_path / "web_runs")
     with TestClient(app) as c:
+        c.post(
+            "/api/v1/auth/register",
+            json={"username": "reftester", "password": "password123"},
+        )
         yield c
 
 
@@ -180,6 +185,17 @@ def test_reference_analyze_endpoint(client, reference_video):
     assert "recommended_look" in data
     assert "recommended_transition" in data
     assert isinstance(data["notes"], list)
+
+
+def test_reference_analyze_requires_login(tmp_path):
+    """未登录调用重资源端点必须被拒，否则可被匿名打满 CPU。"""
+    app = create_app(tmp_path / "web_runs")
+    with TestClient(app) as c:
+        resp = c.post(
+            "/api/v1/reference/analyze",
+            files={"video": ("ref.mp4", b"fake", "video/mp4")},
+        )
+    assert resp.status_code == 401
 
 
 def test_reference_analyze_rejects_bad_type(client):

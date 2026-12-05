@@ -218,13 +218,16 @@ class OneClickManager:
         kill_post: float,
         submission_key: str = "",
         total_bytes: int = 0,
+        job_id: str | None = None,
     ) -> OneClickJob:
         if submission_key:
             existing = self.get_by_submission_key(user_id, submission_key)
             if existing is not None:
                 return existing
 
-        job_id = uuid.uuid4().hex[:12]
+        # 调用方可以指定 id，好让上传目录与任务 id 同前缀，
+        # retention 的清理 glob 才能匹配到上传的原片。
+        job_id = job_id or uuid.uuid4().hex[:12]
         work_dir = self.work_root / job_id
         work_dir.mkdir(parents=True, exist_ok=True)
         job = OneClickJob(
@@ -325,8 +328,8 @@ class OneClickManager:
             )
             self._stage(job, "verify", "正在校验成片")
             verification = self._verify(result)
-            if not verification["ok"]:
-                self._fail(job, "成片未通过校验：" + "；".join(verification["problems"]))
+            if not verification.ok:
+                self._fail(job, "成片未通过校验：" + "；".join(verification.problems))
                 return
 
             self._update(
@@ -343,7 +346,7 @@ class OneClickManager:
                     "applied_look": result.applied_look,
                     "applied_transition": result.applied_transition,
                     "notes": result.notes,
-                    "verification": verification,
+                    "verification": verification.as_dict(),
                     "video_url": f"/api/oneclick/{job.id}/video",
                     "download_url": f"/api/oneclick/{job.id}/download",
                 },

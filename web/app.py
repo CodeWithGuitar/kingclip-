@@ -29,6 +29,7 @@ from web.auth import SESSION_COOKIE, AuthService
 from web.bgm import BgmError, extract_audio
 from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
+from web.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from web.oneclick_jobs import OneClickManager
 from web.retention import RetentionService
 
@@ -90,7 +91,17 @@ def _safe_name(filename: str, allowed: set[str]) -> str:
     return f"{uuid.uuid4().hex[:6]}_{stem}{suffix}"
 
 
-async def _save_upload(upload: UploadFile, target_dir: Path, allowed: set[str]) -> Path:
+async def _save_upload(
+    upload: UploadFile,
+    target_dir: Path,
+    allowed: set[str],
+    *,
+    budget: list[int] | None = None,
+) -> Path:
+    """把上传流式写盘。budget 是 [已用字节, 上限] 的可变引用，用于跨文件累计总量。
+
+    边写边累计，超限立刻中止——等全部落盘再校验会把磁盘写满。
+    """
     name = _safe_name(upload.filename or "", allowed)
     target = target_dir / name
     size = 0
@@ -101,6 +112,14 @@ async def _save_upload(upload: UploadFile, target_dir: Path, allowed: set[str]) 
                 fh.close()
                 target.unlink(missing_ok=True)
                 raise HTTPException(413, f"单个文件超过 {MAX_FILE_MB}MB")
+            if budget is not None:
+                budget[0] += len(chunk)
+                if budget[0] > budget[1]:
+                    fh.close()
+                    target.unlink(missing_ok=True)
+                    raise HTTPException(
+                        413, f"本次上传总量超过 {MAX_REQUEST_MB}MB，请压缩后再试"
+                    )
             fh.write(chunk)
     if size == 0:
         target.unlink(missing_ok=True)
@@ -120,6 +139,8 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     auth = AuthService(db)
     retention = RetentionService(db, work_root=root)
     oneclick_manager = OneClickManager(db, root / 'oneclick')
+    # 键必须带 user_id 前缀：提交标识由客户端生成，全局不唯一。
+    # 不加前缀会让用户 B 用相同 key 拿到用户 A 的任务快照。
     submissions: dict[str, str | None] = {}
     submissions_lock = threading.Lock()
 
@@ -135,6 +156,14 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             oneclick_manager.shutdown()
 
     app = FastAPI(title="KingClip Demo", version="0.2.0", lifespan=lifespan)
+    # 是否信任 X-Forwarded-For：只有真的在反向代理后面才该开。
+    # 开着会让任何人伪造 IP 绕过频率限制。
+    app.state.trust_proxy = os.environ.get("KINGCLIP_TRUST_PROXY", "1") == "1"
+    rate_limit_on = os.environ.get("KINGCLIP_RATE_LIMIT", "1") != "0"
+    # 中间件按添加顺序的逆序执行：先加的后执行。
+    # 安全头要在最外层，所以最后添加。
+    app.add_middleware(RateLimitMiddleware, enabled=rate_limit_on)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.state.manager = manager
     app.state.db = db
     app.state.auth = auth
@@ -183,23 +212,27 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 return JSONResponse(existing.snapshot(), status_code=202)
 
         request_id = uuid.uuid4().hex[:12]
-        batch = upload_dir / uuid.uuid4().hex[:12]
+        # 目录名必须与任务 id 同前缀，否则 retention 的 glob 永远匹配不到，
+        # 上传的原片会永久残留在磁盘上。
+        job_id_hint = uuid.uuid4().hex[:12]
+        batch = upload_dir / job_id_hint
         batch.mkdir(parents=True, exist_ok=True)
         started = time.time()
         total_bytes = 0
         try:
-            video_paths = []
-            for item in videos:
-                path = await _save_upload(item, batch, VIDEO_SUFFIXES)
-                total_bytes += path.stat().st_size
-                video_paths.append(path)
-            reference_path = await _save_upload(reference, batch, VIDEO_SUFFIXES)
-            total_bytes += reference_path.stat().st_size
-            if total_bytes > MAX_REQUEST_MB * 1024 * 1024:
-                raise HTTPException(413, f"本次上传总量超过 {MAX_REQUEST_MB}MB")
+            budget = [0, MAX_REQUEST_MB * 1024 * 1024]
+            video_paths = [
+                await _save_upload(item, batch, VIDEO_SUFFIXES, budget=budget)
+                for item in videos
+            ]
+            reference_path = await _save_upload(
+                reference, batch, VIDEO_SUFFIXES, budget=budget
+            )
+            total_bytes = budget[0]
 
             job = oneclick_manager.submit(
                 user_id=user.id,
+                job_id=job_id_hint,
                 video_paths=video_paths,
                 reference_path=reference_path,
                 anchor=anchor,
@@ -326,12 +359,15 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             raise HTTPException(400, "左右时长之和必须大于 0")
 
         # 产品规则：登录后才能使用。未登录直接拒绝，不靠前端隐藏按钮。
-        if auth.resolve_session(request.cookies.get(SESSION_COOKIE)) is None:
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
             raise HTTPException(401, "请先登录后再提交剪辑任务")
 
-        key = (idempotency_key or "").strip()
-        if len(key) > 128:
+        raw_key = (idempotency_key or "").strip()
+        if len(raw_key) > 128:
             raise HTTPException(400, "提交标识过长")
+        # 内存里的去重字典同样按用户隔离
+        key = f"{user.id}:{raw_key}" if raw_key else ""
         reserved = False
         if key:
             with submissions_lock:
@@ -343,7 +379,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                     if existing is not None:
                         return JSONResponse(existing.snapshot(), status_code=202)
                     submissions.pop(key, None)
-                existing = manager.get_by_submission_key(key)
+                existing = manager.get_by_submission_key(raw_key, user.id)
                 if existing is not None:
                     submissions[key] = existing.id
                     return JSONResponse(existing.snapshot(), status_code=202)
@@ -354,16 +390,20 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         batch.mkdir(parents=True, exist_ok=True)
         succeeded = False
         try:
-            video_paths = [await _save_upload(u, batch, VIDEO_SUFFIXES) for u in videos]
+            budget = [0, MAX_REQUEST_MB * 1024 * 1024]
+            video_paths = [
+                await _save_upload(u, batch, VIDEO_SUFFIXES, budget=budget)
+                for u in videos
+            ]
 
             bgm_path: Path | None = None
             bgm_source = ""
             if bgm_audio is not None and bgm_audio.filename:
-                raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES)
+                raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES, budget=budget)
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "自定义音频"
             elif bgm_video is not None and bgm_video.filename:
-                raw = await _save_upload(bgm_video, batch, VIDEO_SUFFIXES)
+                raw = await _save_upload(bgm_video, batch, VIDEO_SUFFIXES, budget=budget)
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "从参考视频提取"
 
