@@ -1704,7 +1704,7 @@ $("onboard-login").addEventListener("click", () => {
 });
 
 /* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
-const CHUNK_SIZE = 5 * 1024 * 1024;
+const CHUNK_SIZE = 2 * 1024 * 1024;
 
 function uploadSessionStorageKey(file) {
   // 同一文件重新选择时找回会话；文件名、大小或修改时间变化都会使用新会话。
@@ -1781,8 +1781,13 @@ async function chunkUploadFile(file, { onProgress, signal } = {}) {
           signal,
         });
         if (resp.ok) { lastError = null; break; }
-        const errData = await resp.json().catch(() => ({}));
-        lastError = new Error(errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}）`);
+        const responseText = await resp.text().catch(() => "");
+        let errData = {};
+        try { errData = responseText ? JSON.parse(responseText) : {}; }
+        catch { errData.detail = responseText.trim().slice(0, 240); }
+        lastError = new Error(
+          errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}，服务器未提供可读错误详情）`
+        );
         // 4xx 是客户端问题，重试没意义
         if (resp.status >= 400 && resp.status < 500) throw lastError;
       } catch (err) {
