@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=chunk-20" />
+<link rel="stylesheet" href="/style.css?v=upload-ux-02" />
 </head>
 <body>
 <header class="topbar">
@@ -142,37 +142,6 @@
     </div>
   </section>
 
-  <!-- 一键精剪：参考视频决定风格，素材决定内容 -->
-  <section class="card oneclick-card" id="step-oneclick">
-    <div class="card-head">
-      <h2><span class="num">★</span> 一键精剪</h2>
-      <span class="hint">给一段参考视频，照着它的风格剪</span>
-    </div>
-    <p class="oneclick-lead">
-      系统会识别参考视频里的<strong>节奏、调色与转场</strong>，
-      然后用同样的风格自动剪辑你上面选的录屏，并混入参考视频的音乐。
-    </p>
-    <div class="sub-upload active">
-      <input type="file" id="oneclick-reference" accept="video/*,.mp4,.mov,.mkv" hidden />
-      <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
-      <span class="picked" id="oneclick-reference-name">未选择</span>
-    </div>
-    <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
-    <div class="oneclick-progress hidden" id="oneclick-progress">
-      <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
-      <span class="oneclick-stage" id="oneclick-stage">准备中</span>
-    </div>
-    <p class="muted small" id="oneclick-status">
-      需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。
-    </p>
-    <div class="oneclick-result hidden" id="oneclick-result">
-      <video id="oneclick-video" playsinline controls preload="metadata"></video>
-      <dl class="refstyle-stats" id="oneclick-stats"></dl>
-      <p class="oneclick-verify" id="oneclick-verify"></p>
-      <a id="oneclick-download" class="primary" download>下载成片</a>
-    </div>
-  </section>
-
   <!-- 第三步：背景音乐 -->
   <section class="card" id="step-bgm">
     <div class="card-head">
@@ -224,6 +193,38 @@
       </div>
     </div>
   </section>
+
+  <!-- 一键精剪：参考视频决定风格，素材决定内容 -->
+  <section class="card oneclick-card" id="step-oneclick">
+    <div class="card-head">
+      <h2><span class="num">★</span> 一键精剪</h2>
+      <span class="hint">给一段参考视频，照着它的风格剪</span>
+    </div>
+    <p class="oneclick-lead">
+      系统会识别参考视频里的<strong>节奏、调色与转场</strong>，
+      然后用同样的风格自动剪辑你上面选的录屏，并混入参考视频的音乐。
+    </p>
+    <div class="sub-upload active">
+      <input type="file" id="oneclick-reference" accept="video/*,.mp4,.mov,.mkv" hidden />
+      <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
+      <span class="picked" id="oneclick-reference-name">未选择</span>
+    </div>
+    <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
+    <div class="oneclick-progress hidden" id="oneclick-progress">
+      <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
+      <span class="oneclick-stage" id="oneclick-stage">准备中</span>
+    </div>
+    <p class="muted small" id="oneclick-status">
+      需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。
+    </p>
+    <div class="oneclick-result hidden" id="oneclick-result">
+      <video id="oneclick-video" playsinline controls preload="metadata"></video>
+      <dl class="refstyle-stats" id="oneclick-stats"></dl>
+      <p class="oneclick-verify" id="oneclick-verify"></p>
+      <a id="oneclick-download" class="primary" download>下载成片</a>
+    </div>
+  </section>
+
 
   <!-- 操作 -->
   <div class="actions">
