@@ -244,6 +244,15 @@ class ChunkUploadManager:
     def complete(self, *, session_id: str, user_id: str) -> Path:
         """合并所有分片并校验总大小。返回合并后的文件路径。"""
         session = self.get(session_id, user_id)
+
+        # 完成接口必须幂等：客户端可能收不到第一次响应而重试。
+        # 合并成功后分片会被清理，因此先检查已生成的最终文件。
+        if session.final_path:
+            completed_path = Path(session.final_path)
+            if completed_path.is_file() and completed_path.stat().st_size == session.total_size:
+                return completed_path
+            raise ChunkUploadError("上传文件已完成但结果文件不存在，请重新上传")
+
         missing = [
             i for i in range(session.total_chunks) if i not in session.received
         ]
