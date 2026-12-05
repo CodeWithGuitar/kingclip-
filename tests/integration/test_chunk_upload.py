@@ -92,7 +92,7 @@ def test_chunk_is_idempotent(tmp_path):
 def test_wrong_chunk_size_rejected(tmp_path):
     mgr = ChunkUploadManager(tmp_path, max_file_bytes=100 * 1024 * 1024)
     session = mgr.start(user_id="u1", filename="a.mp4", total_size=CHUNK_SIZE * 2)
-    with pytest.raises(ChunkUploadError, match="大小不符"):
+    with pytest.raises(ChunkUploadError, match="完整送达"):
         mgr.put_chunk(session_id=session.id, user_id="u1", index=0, data=b"short")
 
 
@@ -109,7 +109,7 @@ def test_complete_with_missing_chunks_rejected(tmp_path):
     mgr.put_chunk(
         session_id=session.id, user_id="u1", index=0, data=b"a" * session.chunk_size
     )
-    with pytest.raises(ChunkUploadError, match="未上传"):
+    with pytest.raises(ChunkUploadError, match="完整传到服务器"):
         mgr.complete(session_id=session.id, user_id="u1")
 
 
@@ -130,7 +130,7 @@ def test_bad_filename_rejected(tmp_path):
 
 def test_oversize_file_rejected(tmp_path):
     mgr = ChunkUploadManager(tmp_path, max_file_bytes=1024 * 1024)
-    with pytest.raises(ChunkUploadError, match="超过上限"):
+    with pytest.raises(ChunkUploadError, match="超出当前服务端可处理范围"):
         mgr.start(user_id="u1", filename="a.mp4", total_size=10 * 1024 * 1024)
 
 

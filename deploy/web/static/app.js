@@ -1687,7 +1687,7 @@ $("onboard-login").addEventListener("click", () => {
 });
 
 /* ---------- Unified media transfer: automatic recovery and ordinary progress ---------- */
-const CHUNK_SIZE = 8 * 1024 * 1024;
+const CHUNK_SIZE = 2 * 1024 * 1024;
 const UPLOAD_PARALLELISM = 2;
 const UPLOAD_RETRIES = 4;
 

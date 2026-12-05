@@ -29,7 +29,7 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, value))
 
 
-CHUNK_SIZE = _env_int("KINGCLIP_UPLOAD_CHUNK_MB", 8, 1, 16) * 1024 * 1024
+CHUNK_SIZE = _env_int("KINGCLIP_UPLOAD_CHUNK_MB", 2, 1, 16) * 1024 * 1024
 SESSION_TTL_SEC = _env_int("KINGCLIP_UPLOAD_TTL_HOURS", 24, 1, 168) * 3600
 DEFAULT_MAX_FILE_BYTES = 2048 * 1024 * 1024
 MIN_CHUNK_SIZE = 256 * 1024
