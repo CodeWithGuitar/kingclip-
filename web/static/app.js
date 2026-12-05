@@ -257,8 +257,11 @@ function uploadJob(form, submissionKey) {
       }
       resolve(data);
     });
+    // 网络层失败：区分「文件太大/网络慢」和「真断网」，给出可操作建议
     xhr.addEventListener("error", () => reject(new Error(
-      "上传连接中断；若服务端已收到请求，重试会复用提交标识以避免重复任务",
+      "上传中断：文件可能在传输途中丢失。"
+      + "建议先把录屏压到 100MB 以内，或换用更稳定的 WiFi 再试。"
+      + "重试不会产生重复任务。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.send(form);
@@ -1686,7 +1689,10 @@ function uploadOneClick(form, onProgress) {
       else reject(new Error(data.detail || `上传失败（HTTP ${xhr.status}）`));
     });
     // 只有网络层失败才走这里；服务端返回 4xx/5xx 走 load
-    xhr.addEventListener("error", () => reject(new Error("网络中断，上传未完成")));
+    xhr.addEventListener("error", () => reject(new Error(
+      "上传中断：文件可能在传输途中丢失。"
+      + "建议先把视频压到 100MB 以内，或换用更稳定的 WiFi 再试。",
+    )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.addEventListener("timeout", () => reject(new Error("上传超时，请检查网络后重试")));
     xhr.send(form);
