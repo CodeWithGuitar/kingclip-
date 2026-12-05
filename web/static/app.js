@@ -110,6 +110,22 @@ const dz = $("dropzone");
 );
 dz.addEventListener("drop", (e) => { if (e.dataTransfer?.files) addVideos(e.dataTransfer.files); });
 
+/* ---------- 选项选中反馈 ----------
+   样式用 .option:has(input:checked)，但部分手机浏览器（较老的 iOS Safari、
+   微信内置浏览器内核）不支持 :has()，选中时会完全没有反馈。
+   这里额外给父 label 加 .checked 类，作为兜底：两条路都生效，
+   支持 :has() 的浏览器看到的效果与原来一致。 */
+function syncOptionCheckedStates() {
+  document.querySelectorAll(".option input[type=radio]").forEach((radio) => {
+    const label = radio.closest(".option");
+    if (label) label.classList.toggle("checked", radio.checked);
+  });
+}
+document.querySelectorAll(".option input[type=radio]").forEach((radio) => {
+  radio.addEventListener("change", syncOptionCheckedStates);
+});
+syncOptionCheckedStates();
+
 /* ---------- 识别方式 ---------- */
 document.querySelectorAll('input[name="anchor-mode"]').forEach((radio) => {
   radio.addEventListener("change", () => {

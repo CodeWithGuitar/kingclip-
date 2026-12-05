@@ -110,6 +110,22 @@ const dz = $("dropzone");
 );
 dz.addEventListener("drop", (e) => { if (e.dataTransfer?.files) addVideos(e.dataTransfer.files); });
 
+/* ---------- 选项选中反馈 ----------
+   样式用 .option:has(input:checked)，但部分手机浏览器（较老的 iOS Safari、
+   微信内置浏览器内核）不支持 :has()，选中时会完全没有反馈。
+   这里额外给父 label 加 .checked 类，作为兜底：两条路都生效，
+   支持 :has() 的浏览器看到的效果与原来一致。 */
+function syncOptionCheckedStates() {
+  document.querySelectorAll(".option input[type=radio]").forEach((radio) => {
+    const label = radio.closest(".option");
+    if (label) label.classList.toggle("checked", radio.checked);
+  });
+}
+document.querySelectorAll(".option input[type=radio]").forEach((radio) => {
+  radio.addEventListener("change", syncOptionCheckedStates);
+});
+syncOptionCheckedStates();
+
 /* ---------- 识别方式 ---------- */
 document.querySelectorAll('input[name="anchor-mode"]').forEach((radio) => {
   radio.addEventListener("change", () => {
@@ -252,7 +268,7 @@ async function uploadJob(form, submissionKey) {
     let completedBytes = 0;
 
     for (const item of uploadItems) {
-      setStatus(`正在分片上传：${item.label}`);
+      setStatus(`正在上传：${item.label}`);
       const sessionId = await chunkUploadFile(item.file, {
         onProgress: (chunkDone, chunkTotal) => {
           const currentFileBytes = Math.min(item.file.size, chunkDone * CHUNK_SIZE);
@@ -261,7 +277,7 @@ async function uploadJob(form, submissionKey) {
             : 0;
           $("upload-progress").value = percent;
           $("upload-progress-label").textContent =
-            `${item.label} · ${percent}%（分片 ${chunkDone}/${chunkTotal}）`;
+            `${item.label} · ${percent}%`;
         },
       });
       if (item.kind === "video") videoSessions.push(sessionId);
@@ -1704,11 +1720,11 @@ $("onboard-login").addEventListener("click", () => {
 });
 
 /* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
-const CHUNK_SIZE = 5 * 1024 * 1024;
+const CHUNK_SIZE = 2 * 1024 * 1024;
 
 function uploadSessionStorageKey(file) {
   // 同一文件重新选择时找回会话；文件名、大小或修改时间变化都会使用新会话。
-  return `kingclip.upload.v1:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+  return `kingclip.upload.v2:${CHUNK_SIZE}:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
 }
 
 async function chunkUploadFile(file, { onProgress, signal } = {}) {
@@ -1722,7 +1738,7 @@ async function chunkUploadFile(file, { onProgress, signal } = {}) {
     const statusResp = await fetch(`/api/upload/${savedSessionId}`, { signal });
     if (statusResp.ok) {
       const candidate = await statusResp.json();
-      if (candidate.filename === file.name && candidate.total_size === file.size) {
+      if (candidate.filename === file.name && candidate.total_size === file.size && candidate.chunk_size === CHUNK_SIZE) {
         sessionId = savedSessionId;
         statusData = candidate;
       } else {
@@ -1781,8 +1797,13 @@ async function chunkUploadFile(file, { onProgress, signal } = {}) {
           signal,
         });
         if (resp.ok) { lastError = null; break; }
-        const errData = await resp.json().catch(() => ({}));
-        lastError = new Error(errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}）`);
+        const responseText = await resp.text().catch(() => "");
+        let errData = {};
+        try { errData = responseText ? JSON.parse(responseText) : {}; }
+        catch { errData.detail = responseText.trim().slice(0, 240); }
+        lastError = new Error(
+          errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}，服务器未提供可读错误详情）`
+        );
         // 4xx 是客户端问题，重试没意义
         if (resp.status >= 400 && resp.status < 500) throw lastError;
       } catch (err) {
@@ -1847,7 +1868,7 @@ function uploadOneClick(form, onProgress) {
     });
     // 只有网络层失败才走这里；服务端返回 4xx/5xx 走 load
     xhr.addEventListener("error", () => reject(new Error(
-      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传。",
+      "上传中断，请检查网络后重试。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.addEventListener("timeout", () => reject(new Error("上传超时，请检查网络后重试")));
@@ -1965,7 +1986,7 @@ oneClickRun.addEventListener("click", async () => {
             const pct = Math.round((chunkDone / chunkTotal) * 100);
             $("oneclick-progress-bar").style.width = `${pct}%`;
             $("oneclick-stage").textContent =
-              `正在上传${label} ${pct}%（分片 ${chunkDone}/${chunkTotal}）`;
+              `正在上传${label} ${pct}%`;
           },
         });
         sessions.push(sid);

@@ -89,6 +89,29 @@ main { max-width: 980px; margin: 0 auto; padding: 0 28px 60px; display: grid; ga
   border-radius: 10px; padding: 11px 14px; cursor: pointer; transition: .15s;
 }
 .option:hover { border-color: #3a4353; }
+/* .checked 是 JS 兜底：给不支持 :has() 的手机浏览器用。
+   两条规则写一样的视觉，支持 :has() 的浏览器不受影响。 */
+.option:has(input:checked),
+.option.checked {
+  border-color: var(--gold);
+  background: linear-gradient(135deg, #292316, #1b1d22);
+  box-shadow: inset 0 0 0 1px #d8b36535, 0 4px 16px #0003;
+}
+.option:has(input:checked)::after,
+.option.checked::after {
+  content: "✓ 已选择";
+  align-self: center;
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 1px solid #75602f;
+  border-radius: 999px;
+  color: var(--gold);
+  background: #292316;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.option:focus-within { outline: 2px solid #d8b36588; outline-offset: 2px; }
 .option input { margin-top: 4px; accent-color: var(--gold); }
 .option strong { display: block; font-size: 13px; font-weight: 600; }
 .option span { font-size: 12px; color: var(--muted); }
