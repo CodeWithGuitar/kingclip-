@@ -304,8 +304,10 @@ The reported `POST /api/jobs` HTTP 400 was reproduced with a valid synthetic MP4
 - `pytest` — **699 passed**；`ruff` 零告警
 - `tests/integration/test_chunk_upload.py` 15 项：往返、续传、幂等、归属隔离、
   路径穿越、过期清理、HTTP 全流程
-- 线上实测 315MB 文件：建会话成功、64 片；中断在 38/64 片后，
-  状态查询确认已收 190MB 完好保留，续传只补剩余分片
+- **线上实测 315MB 文件完整成功**：分 64 片；第一次传到 38/64 片中断，
+  状态查询确认已收 190MB 完好保留，续传只补剩余 26 片；
+  合并后文件大小 330,466,162 字节，与源文件完全一致。
+  这直接证明：大文件可传，且中断不会从头重来。
 
 ### Not validated
 

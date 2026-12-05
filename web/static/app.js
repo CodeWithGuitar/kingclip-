@@ -1873,7 +1873,6 @@ oneClickRun.addEventListener("click", async () => {
     if (totalBytes > 20 * 1024 * 1024) {
       // 大文件走分片：断了只丢一小片，不用整份重传
       const sessions = [];
-      let done = 0;
       const files = [...state.videos, reference];
       for (let i = 0; i < files.length; i += 1) {
         const label = i < files.length - 1 ? `录屏 ${i + 1}` : "参考视频";
@@ -1887,7 +1886,6 @@ oneClickRun.addEventListener("click", async () => {
           },
         });
         sessions.push(sid);
-        done += 1;
       }
       const small = new FormData();
       small.append("video_sessions", sessions.slice(0, -1).join(","));
