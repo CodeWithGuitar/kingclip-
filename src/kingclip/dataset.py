@@ -62,6 +62,7 @@ class DatasetReport:
     samples: list[SampleInfo]
     rows: list[GroundTruthEvent]
     issues: list[Issue] = field(default_factory=list)
+    negative_videos: set[str] = field(default_factory=set)
     min_videos: int = DEFAULT_MIN_VIDEOS
     min_events: int = DEFAULT_MIN_EVENTS
 
@@ -75,7 +76,8 @@ class DatasetReport:
 
     @property
     def annotated_videos(self) -> set[str]:
-        return {r.video for r in self.rows}
+        """已标注正样本与人工确认的纯负样本。"""
+        return {r.video for r in self.rows} | self.negative_videos
 
     def per_type(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -93,6 +95,7 @@ class DatasetReport:
         """是否达到"可以算可信基线"的最低门槛。"""
         return (
             not self.errors
+            and len(self.annotated_videos) == len(self.samples)
             and len(self.samples) >= self.min_videos
             and len(self.rows) >= self.min_events
         )
@@ -103,6 +106,8 @@ class DatasetReport:
             "events": len(self.rows),
             "total_duration_sec": round(sum(s.duration for s in self.samples), 1),
             "annotated_videos": len(self.annotated_videos),
+            "negative_videos": len(self.negative_videos),
+            "negative_video_names": sorted(self.negative_videos),
             "per_type": self.per_type(),
             "coverage": self.coverage(),
             "ready_for_baseline": self.ready(),
@@ -116,7 +121,8 @@ class DatasetReport:
             "| 项 | 值 |",
             "| --- | --- |",
             f"| 样本数 | {len(self.samples)}（目标 ≥{self.min_videos}） |",
-            f"| 已标注样本 | {len(self.annotated_videos)} |",
+            f"| 已分类样本（正样本 + 纯负样本） | {len(self.annotated_videos)} |",
+            f"| 纯负样本 | {len(self.negative_videos)} |",
             f"| 标注事件数 | {len(self.rows)}（目标 ≥{self.min_events}） |",
             f"| 总时长 | {sum(s.duration for s in self.samples):.1f}s |",
             f"| 阻塞错误 | {len(self.errors)} |",
@@ -173,6 +179,7 @@ def audit(
     rows: list[GroundTruthEvent],
     *,
     extra_issues: list[Issue] | None = None,
+    negative_videos: list[str] | set[str] | None = None,
     min_videos: int = DEFAULT_MIN_VIDEOS,
     min_events: int = DEFAULT_MIN_EVENTS,
 ) -> DatasetReport:
@@ -181,6 +188,7 @@ def audit(
         samples=list(samples),
         rows=list(rows),
         issues=list(extra_issues or []),
+        negative_videos=set(negative_videos or []),
         min_videos=min_videos,
         min_events=min_events,
     )
@@ -193,13 +201,20 @@ def audit(
             Issue("error", video, "标注里的视频在样本目录中不存在（改名或已删除？）")
         )
 
-    # 2) 样本没有标注
-    for name in sorted(known - {r.video for r in rows}):
+    positive_names = {r.video for r in rows}
+    # 2) 纯负样本必须显式列出，且不能与正样本冲突。
+    for name in sorted(report.negative_videos - known):
+        report.issues.append(Issue("error", name, "纯负样本清单中的视频不在样本目录中"))
+    for name in sorted(report.negative_videos & positive_names):
+        report.issues.append(Issue("error", name, "同一视频不能同时是正样本和纯负样本"))
+
+    # 3) 未分类样本不进入评估，必须在标注 CSV 或负样本清单中明确分类。
+    for name in sorted(known - positive_names - report.negative_videos):
         report.issues.append(
-            Issue("warning", name, "样本没有标注，不会进入评估统计（会高估召回）")
+            Issue("warning", name, "样本没有事件标注，也未列为人工确认的纯负样本；不会进入评估统计")
         )
 
-    # 3) 时间越界 / 时序错误
+    # 4) 时间越界 / 时序错误
     for row in rows:
         sample = by_name.get(row.video)
         if row.start < 0 or row.end <= row.start:
@@ -220,7 +235,7 @@ def audit(
                 Issue("error", row.video, f"标注起点超过视频时长: {row.start:.2f}s")
             )
 
-    # 4) 同类型窗口重叠（多半是重复录入）
+    # 5) 同类型窗口重叠（多半是重复录入）
     ordered = sorted(rows, key=lambda r: (r.video, r.event_type, r.start))
     for left, right in zip(ordered, ordered[1:], strict=False):
         if _overlaps(left, right):
@@ -233,7 +248,7 @@ def audit(
                 )
             )
 
-    # 5) 覆盖度
+    # 6) 覆盖度
     if len({s.key for s in samples}) < 2 and len(samples) >= 2:
         report.issues.append(
             Issue("warning", "-", "所有样本的分辨率×帧率完全相同，指标无法反映跨机型表现")
@@ -243,7 +258,7 @@ def audit(
             Issue("warning", "-", "所有样本宽度相同，缺少不同分辨率样本")
         )
 
-    # 6) 规模门槛
+    # 7) 规模门槛
     if len(samples) < min_videos:
         report.issues.append(
             Issue("warning", "-", f"样本数 {len(samples)} < 目标 {min_videos}，统计意义不足")
@@ -265,19 +280,24 @@ def load_all_annotations(directory: str | Path) -> tuple[list[GroundTruthEvent],
         return rows, [Issue("error", "-", f"标注目录不存在: {root}")]
     for path in sorted(root.glob("*.csv")):
         try:
-            rows.extend(load_annotations(path))
+            rows.extend(load_annotations(path, allow_empty=True))
         except Exception as exc:  # 单个文件坏掉不该阻断整次审计
             issues.append(Issue("error", path.name, f"标注文件无法读取: {exc}"))
     return rows, issues
 
 
-def write_skeleton(path: str | Path, samples: list[SampleInfo], rows: list[GroundTruthEvent]) -> int:
+def write_skeleton(
+    path: str | Path,
+    samples: list[SampleInfo],
+    rows: list[GroundTruthEvent],
+    negative_videos: list[str] | set[str] | None = None,
+) -> int:
     """为尚未标注的样本生成待填骨架，返回新增行数。
 
     骨架行的时间与类型留空，填完后把行补全即可；空行不会被 evaluate 读取，
     所以这个文件在填完之前不能直接用于评估。
     """
-    annotated = {r.video for r in rows}
+    annotated = {r.video for r in rows} | set(negative_videos or [])
     pending = [s.name for s in samples if s.name not in annotated]
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -228,3 +228,78 @@ def test_report_serialization(workspace):
     assert data["videos"][0]["matches"][0]["offset_sec"] == 0.0
     assert "Precision" in report.to_markdown()
     json.dumps(data)  # 必须可序列化
+
+
+def test_negative_videos_are_scored_for_false_positives(workspace):
+    ann = write_gt(workspace / "a.csv", [("positive.mp4", 10.0, 12.0, "double_kill")])
+    write_pred(workspace / "pred", "positive.mp4", [ev(10.0, "double_kill")])
+    write_pred(workspace / "pred", "negative.mp4", [ev(40.0, "team_wipe")])
+
+    report = evaluate(
+        ann, workspace / "pred", KEYWORDS, DEDUPE,
+        tolerance=3.0, negative_videos=["negative.mp4"],
+    )
+
+    assert (report.tp, report.fn, report.fp, report.dup) == (1, 0, 1, 0)
+    assert report.negative_videos == 1
+    assert report.videos[1].false_positives[0].event_type == "team_wipe"
+
+
+def test_empty_prediction_file_is_present_for_negative_video(workspace):
+    ann = workspace / "empty.csv"
+    ann.write_text("video,start,end,event_type\n", encoding="utf-8")
+    write_pred(workspace / "pred", "silent.mp4", [])
+
+    report = evaluate(
+        ann, workspace / "pred", KEYWORDS, DEDUPE,
+        negative_videos=["silent.mp4"],
+    )
+
+    assert report.negative_videos == 1
+    assert report.videos[0].missing_prediction is False
+    assert report.fp == 0
+
+
+def test_negative_only_evaluation_is_supported(workspace):
+    ann = workspace / "empty.csv"
+    ann.write_text("video,start,end,event_type\n", encoding="utf-8")
+    write_pred(workspace / "pred", "silent.mp4", [ev(6.0, "double_kill")])
+
+    report = evaluate(
+        ann, workspace / "pred", KEYWORDS, DEDUPE,
+        negative_videos=["silent.mp4"],
+    )
+
+    assert (report.tp, report.fn, report.fp, report.dup) == (0, 0, 1, 0)
+    assert report.precision == 0.0
+    assert report.negative_videos == 1
+
+
+def test_negative_video_cannot_also_have_event_annotations(workspace):
+    ann = write_gt(workspace / "a.csv", [("same.mp4", 10.0, 12.0, "double_kill")])
+    with pytest.raises(AnnotationError, match="不能同时"):
+        evaluate(
+            ann, workspace / "pred", KEYWORDS, DEDUPE,
+            negative_videos=["same.mp4"],
+        )
+
+
+def test_load_negative_videos_ignores_comments_and_blank_lines(tmp_path):
+    from kingclip.evaluate import load_negative_videos
+
+    path = tmp_path / "negatives.txt"
+    path.write_text("# verified empty clips\n\nsilent_a.mp4\nsilent_b.mp4\n", encoding="utf-8")
+    assert load_negative_videos(path) == ["silent_a.mp4", "silent_b.mp4"]
+
+
+def test_load_negative_videos_rejects_paths_and_duplicates(tmp_path):
+    from kingclip.evaluate import load_negative_videos
+
+    path = tmp_path / "negatives.txt"
+    path.write_text("folder/video.mp4\n", encoding="utf-8")
+    with pytest.raises(AnnotationError, match="只能写视频文件名"):
+        load_negative_videos(path)
+
+    path.write_text("same.mp4\nsame.mp4\n", encoding="utf-8")
+    with pytest.raises(AnnotationError, match="重复"):
+        load_negative_videos(path)

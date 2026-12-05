@@ -101,6 +101,11 @@ class EvalReport:
         return sum(v.dup for v in self.videos)
 
     @property
+    def negative_videos(self) -> int:
+        """明确标注为纯负样本、且没有正事件标注的视频数。"""
+        return sum(1 for video in self.videos if not video.rows)
+
+    @property
     def precision(self) -> float:
         denom = self.tp + self.fp + self.dup
         return round(self.tp / denom, 4) if denom else 0.0
@@ -155,6 +160,8 @@ class EvalReport:
                 "fp": self.fp,
                 "fn": self.fn,
                 "duplicate": self.dup,
+                "negative_videos": self.negative_videos,
+                "evaluated_videos": len(self.videos),
                 "precision": self.precision,
                 "recall": self.recall,
                 "f1": self.f1,
@@ -166,6 +173,8 @@ class EvalReport:
                 {
                     "video": v.video,
                     "prediction_found": not v.missing_prediction,
+                    "ground_truth_events": len(v.rows),
+                    "is_negative_sample": not v.rows,
                     "tp": v.tp,
                     "fp": v.fp,
                     "fn": v.fn,
@@ -206,6 +215,8 @@ class EvalReport:
         lines = [
             "| 指标 | 数值 |",
             "| --- | --- |",
+            f"| 评估视频数 | {len(self.videos)} |",
+            f"| 纯负样本视频数 | {self.negative_videos} |",
             f"| 标注事件数（折叠后） | {self.tp + self.fn} |",
             f"| 命中 TP | {self.tp} |",
             f"| 漏检 FN | {self.fn} |",
@@ -229,7 +240,9 @@ class EvalReport:
         return "\n".join(lines)
 
 
-def load_annotations(path: str | Path) -> list[GroundTruthEvent]:
+def load_annotations(
+    path: str | Path, *, allow_empty: bool = False
+) -> list[GroundTruthEvent]:
     """读取标注 CSV。必须含 video/start/end/event_type 四列。"""
     target = Path(path)
     if not target.exists():
@@ -261,9 +274,32 @@ def load_annotations(path: str | Path) -> list[GroundTruthEvent]:
                 raise AnnotationError(f"第 {lineno} 行 end 早于 start")
             rows.append(GroundTruthEvent(video=video, start=start, end=end, event_type=etype))
 
-    if not rows:
+    if not rows and not allow_empty:
         raise AnnotationError("标注文件没有任何有效行")
     return rows
+
+
+def load_negative_videos(path: str | Path) -> list[str]:
+    """读取纯负样本清单：每行一个视频文件名，空行和 # 注释忽略。"""
+    target = Path(path)
+    if not target.exists():
+        raise AnnotationError(f"纯负样本清单不存在: {target}")
+
+    videos: list[str] = []
+    seen: set[str] = set()
+    for lineno, raw in enumerate(target.read_text(encoding="utf-8-sig").splitlines(), start=1):
+        name = raw.strip()
+        if not name or name.startswith("#"):
+            continue
+        if "/" in name or chr(92) in name:
+            raise AnnotationError(
+                f"纯负样本清单第 {lineno} 行只能写视频文件名，不能写路径: {name}"
+            )
+        if name in seen:
+            raise AnnotationError(f"纯负样本清单第 {lineno} 行重复: {name}")
+        seen.add(name)
+        videos.append(name)
+    return videos
 
 
 def _tier_of(keywords: KeywordsConfig, event_type: str) -> int:
@@ -337,27 +373,34 @@ def _score_video(
     return score
 
 
-def _load_predictions(pred_dir: Path, video: str) -> list[Event]:
+def _prediction_path(pred_dir: Path, video: str) -> Path | None:
     """按约定查找 <pred_dir>/<video_stem>/events.json。"""
     stem = Path(video).stem
     candidates = [pred_dir / stem / "events.json", pred_dir / f"{stem}.json"]
-    for path in candidates:
-        if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return [
-                Event(
-                    timestamp=float(e["timestamp"]),
-                    event_type=e["event_type"],
-                    label=e.get("label", e["event_type"]),
-                    tier=int(e.get("tier", 0)),
-                    confidence=float(e.get("confidence", 0.0)),
-                    raw_text=e.get("raw_text", ""),
-                    frame_index=int(e.get("frame_index", 0)),
-                    end_timestamp=float(e.get("end_timestamp", e["timestamp"])),
-                    screenshot_path=e.get("screenshot_path"),
-                )
-                for e in data.get("events", [])
-            ]
+    return next((candidate for candidate in candidates if candidate.exists()), None)
+
+
+def _load_predictions(
+    pred_dir: Path, video: str, path: Path | None = None
+) -> list[Event]:
+    """读取预测事件；区分文件缺失和合法的空事件列表。"""
+    path = path or _prediction_path(pred_dir, video)
+    if path is not None:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [
+            Event(
+                timestamp=float(e["timestamp"]),
+                event_type=e["event_type"],
+                label=e.get("label", e["event_type"]),
+                tier=int(e.get("tier", 0)),
+                confidence=float(e.get("confidence", 0.0)),
+                raw_text=e.get("raw_text", ""),
+                frame_index=int(e.get("frame_index", 0)),
+                end_timestamp=float(e.get("end_timestamp", e["timestamp"])),
+                screenshot_path=e.get("screenshot_path"),
+            )
+            for e in data.get("events", [])
+        ]
     return []
 
 
@@ -368,12 +411,28 @@ def evaluate(
     dedupe_config: DedupeConfig,
     tolerance: float = 3.0,
     collapse_gt: bool = True,
+    negative_videos: list[str] | None = None,
 ) -> EvalReport:
     """对比标注与预测，返回可序列化的评估报告。"""
     if tolerance <= 0:
         raise ValueError("tolerance 必须为正数")
 
-    rows = load_annotations(annotations)
+    rows = load_annotations(annotations, allow_empty=True)
+    negative_names = list(negative_videos or [])
+    if any(not name or "/" in name or chr(92) in name for name in negative_names):
+        raise AnnotationError("纯负样本清单只能包含非空视频文件名，不能包含路径")
+    if len(set(negative_names)) != len(negative_names):
+        raise AnnotationError("纯负样本清单存在重复视频名")
+    positive_names = {row.video for row in rows}
+    overlap = sorted(positive_names & set(negative_names))
+    if overlap:
+        raise AnnotationError(
+            "同一视频不能同时出现在正样本标注和纯负样本清单中: " + ", ".join(overlap)
+        )
+    video_names = list(dict.fromkeys([row.video for row in rows] + negative_names))
+    if not video_names:
+        raise AnnotationError("没有可评估的视频：请提供事件标注或纯负样本清单")
+
     unknown = sorted({r.event_type for r in rows} - set(keywords.events))
     if unknown:
         raise AnnotationError(
@@ -383,12 +442,17 @@ def evaluate(
 
     pred_dir = Path(predictions_dir)
     scores: list[VideoScore] = []
-    for video in dict.fromkeys(r.video for r in rows):
+    for video in video_names:
         video_rows = [r for r in rows if r.video == video]
-        gt = _collapse(video_rows, keywords, dedupe_config) if collapse_gt else video_rows
-        preds = _load_predictions(pred_dir, video)
+        gt = (
+            _collapse(video_rows, keywords, dedupe_config)
+            if collapse_gt and video_rows
+            else video_rows
+        )
+        prediction_path = _prediction_path(pred_dir, video)
+        preds = _load_predictions(pred_dir, video, prediction_path)
         score = _score_video(video, gt, preds, tolerance)
-        score.missing_prediction = not preds
+        score.missing_prediction = prediction_path is None
         scores.append(score)
 
     return EvalReport(videos=scores, tolerance=tolerance, collapsed_gt=collapse_gt)
