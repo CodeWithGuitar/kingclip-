@@ -338,8 +338,14 @@ def one_click_refine(
 
     # 4) 套用识别出的滤镜与转场
     # 滤镜：置信度不够就退回原片，不硬套一个可能错的。
+    # 另外必须显式排除 "original"：即使它带着高置信度，
+    # 也不该进入套滤镜的分支（那是「没识别出滤镜」，不是「识别出原片滤镜」）。
     look_id = "original"
-    if style.look and style.look.confidence >= LOW_CONFIDENCE_THRESHOLD:
+    if (
+        style.look
+        and style.look.look_id != "original"
+        and style.look.confidence >= LOW_CONFIDENCE_THRESHOLD
+    ):
         look_id = style.look.look_id
     else:
         notes.append(
