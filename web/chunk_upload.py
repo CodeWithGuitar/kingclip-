@@ -30,8 +30,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# 分片大小：5MB。太小会让请求数爆炸，太大又回到"断一次丢很多"的问题。
-CHUNK_SIZE = 5 * 1024 * 1024
+# 分片大小：2MB。降低单次请求体积，兼容更严格的反向代理与移动网络；同时保留断点续传。原先"断一次丢很多"的问题。
+CHUNK_SIZE = 2 * 1024 * 1024
 
 # 上传会话过期时间：超过就清理，避免半成品占磁盘。
 SESSION_TTL_SEC = 6 * 3600
