@@ -23,6 +23,7 @@ import contextlib
 import json
 import logging
 import shutil
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -149,6 +150,45 @@ class RetentionService:
                     shutil.rmtree(candidate, ignore_errors=True)
             self.db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             removed += 1
+        removed += self._sweep_oneclick(now, uploads_root, stats)
+        return removed
+
+    def _sweep_oneclick(self, now: float, uploads_root: Path, stats: dict) -> int:
+        """一键精剪任务与它的上传目录一起清掉。
+
+        之前 oneclick 的 sweep_expired 没有任何生产调用方，产物会永久占磁盘。
+        """
+        # 一键精剪任务没有 expires_at 字段，按创建时间 + 保留期判断。
+        # 表可能还没建（清理线程启动早于 OneClickManager），这不算错误。
+        cutoff = now - RETENTION_DAYS * 24 * 3600
+        try:
+            rows = self.db.query(
+                "SELECT id, work_dir FROM oneclick_jobs WHERE created_at <= ?", (cutoff,)
+            )
+        except sqlite3.OperationalError:
+            return 0
+        removed = 0
+        for row in rows:
+            work_dir = row["work_dir"]
+            if work_dir:
+                candidate = Path(work_dir)
+                # 只删本应用工作区内的目录，杜绝路径穿越误删
+                try:
+                    candidate.resolve().relative_to(self.work_root.resolve())
+                except (OSError, ValueError):
+                    logger.warning("跳过清理越界目录: %s", work_dir)
+                else:
+                    if candidate.is_dir():
+                        stats["bytes_freed"] += self._dir_size(candidate)
+                        shutil.rmtree(candidate, ignore_errors=True)
+            for upload in uploads_root.glob(f"{row['id']}*"):
+                if upload.is_dir():
+                    stats["bytes_freed"] += self._dir_size(upload)
+                    shutil.rmtree(upload, ignore_errors=True)
+            self.db.execute("DELETE FROM oneclick_jobs WHERE id=?", (row["id"],))
+            removed += 1
+        if removed:
+            logger.info("清理 %d 个过期一键精剪任务", removed)
         return removed
 
     def _sweep_sessions(self, now: float) -> int:

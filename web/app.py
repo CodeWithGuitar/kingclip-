@@ -8,9 +8,13 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import mimetypes
+import os
 import shutil
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -23,16 +27,56 @@ from fastapi.staticfiles import StaticFiles
 from web.api_v1 import build_router
 from web.auth import SESSION_COOKIE, AuthService
 from web.bgm import BgmError, extract_audio
+from web.chunk_upload import CHUNK_SIZE, ChunkUploadError, ChunkUploadManager
 from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
+from web.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
+from web.oneclick_jobs import OneClickManager
 from web.retention import RetentionService
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_WEB_ROOT = BASE_DIR.parent / "web_runs"
 
+logger = logging.getLogger("kingclip.upload")
+
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v"}
 AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
 MAX_FILE_MB = 2048
+# 单次请求的总量上限。线上传输慢，放太大会让手机白等到超时。
+# 可用环境变量覆盖，改部署配置不用改代码。
+MAX_REQUEST_MB = int(os.environ.get("KINGCLIP_MAX_REQUEST_MB", "1200"))
+
+
+def _log_upload(
+    *,
+    request_id: str,
+    user_id: str,
+    job_id: str,
+    files: int,
+    bytes_received: int,
+    elapsed: float,
+    status: int,
+    stage: str,
+    error: str = "",
+) -> None:
+    """上传日志：只记数量与状态，绝不记密码、会话令牌或视频内容。
+
+    排查手机上传失败时最需要知道「服务端到底收到多少字节、卡在哪个阶段」，
+    这条日志就是为此存在的。
+    """
+    record = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "request_id": request_id,
+        "user_id": user_id[:8] if user_id else "",
+        "job_id": job_id,
+        "files": files,
+        "bytes_received": bytes_received,
+        "elapsed_sec": round(elapsed, 2),
+        "status": status,
+        "stage": stage,
+        "error": error[:200],
+    }
+    logger.info("upload %s", json.dumps(record, ensure_ascii=False))
 
 
 def _safe_name(filename: str, allowed: set[str]) -> str:
@@ -48,7 +92,17 @@ def _safe_name(filename: str, allowed: set[str]) -> str:
     return f"{uuid.uuid4().hex[:6]}_{stem}{suffix}"
 
 
-async def _save_upload(upload: UploadFile, target_dir: Path, allowed: set[str]) -> Path:
+async def _save_upload(
+    upload: UploadFile,
+    target_dir: Path,
+    allowed: set[str],
+    *,
+    budget: list[int] | None = None,
+) -> Path:
+    """把上传流式写盘。budget 是 [已用字节, 上限] 的可变引用，用于跨文件累计总量。
+
+    边写边累计，超限立刻中止——等全部落盘再校验会把磁盘写满。
+    """
     name = _safe_name(upload.filename or "", allowed)
     target = target_dir / name
     size = 0
@@ -59,6 +113,14 @@ async def _save_upload(upload: UploadFile, target_dir: Path, allowed: set[str]) 
                 fh.close()
                 target.unlink(missing_ok=True)
                 raise HTTPException(413, f"单个文件超过 {MAX_FILE_MB}MB")
+            if budget is not None:
+                budget[0] += len(chunk)
+                if budget[0] > budget[1]:
+                    fh.close()
+                    target.unlink(missing_ok=True)
+                    raise HTTPException(
+                        413, f"本次上传总量超过 {MAX_REQUEST_MB}MB，请压缩后再试"
+                    )
             fh.write(chunk)
     if size == 0:
         target.unlink(missing_ok=True)
@@ -77,6 +139,12 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     manager = JobManager(output_dir, db=db)
     auth = AuthService(db)
     retention = RetentionService(db, work_root=root)
+    oneclick_manager = OneClickManager(db, root / 'oneclick')
+    chunk_manager = ChunkUploadManager(
+        root, max_file_bytes=MAX_FILE_MB * 1024 * 1024
+    )
+    # 键必须带 user_id 前缀：提交标识由客户端生成，全局不唯一。
+    # 不加前缀会让用户 B 用相同 key 拿到用户 A 的任务快照。
     submissions: dict[str, str | None] = {}
     submissions_lock = threading.Lock()
 
@@ -89,12 +157,23 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         finally:
             retention.stop_background()
             manager.shutdown()
+            oneclick_manager.shutdown()
 
     app = FastAPI(title="KingClip Demo", version="0.2.0", lifespan=lifespan)
+    # 是否信任 X-Forwarded-For：只有真的在反向代理后面才该开。
+    # 开着会让任何人伪造 IP 绕过频率限制。
+    app.state.trust_proxy = os.environ.get("KINGCLIP_TRUST_PROXY", "1") == "1"
+    rate_limit_on = os.environ.get("KINGCLIP_RATE_LIMIT", "1") != "0"
+    # 中间件按添加顺序的逆序执行：先加的后执行。
+    # 安全头要在最外层，所以最后添加。
+    app.add_middleware(RateLimitMiddleware, enabled=rate_limit_on)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.state.manager = manager
     app.state.db = db
     app.state.auth = auth
     app.state.retention = retention
+    app.state.oneclick = oneclick_manager
+    app.state.chunk = chunk_manager
 
     app.include_router(build_router(manager, auth))
 
@@ -103,89 +182,256 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
         return user.id if user is not None else ""
 
-    @app.post("/api/oneclick")
+    @app.post("/api/oneclick", status_code=202)
     async def one_click(
         request: Request,
-        videos: list[UploadFile] = File(...),
-        reference: UploadFile = File(...),
+        videos: list[UploadFile] = File(default=[]),
+        reference: UploadFile | None = File(None),
+        video_sessions: str = Form(""),
+        reference_session: str = Form(""),
         anchor: str = Form("kills"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     ) -> JSONResponse:
-        """一键精剪：原始素材 + 参考视频 → 照着参考风格剪好的成片。
+        """一键精剪第一步：只收文件，立刻返回任务 ID。
 
-        与 /api/jobs 的区别：jobs 只做粗剪；这里会额外分析参考视频的
-        节奏、调色与转场，并套用到成片上。
+        不在这里做分析或渲染——那样手机会一直等，必然超时。
+        后台线程接手后，前端通过 /api/oneclick/{id} 轮询真实阶段。
         """
-        from kingclip.oneclick import OneClickError, one_click_refine
-
-        if auth.resolve_session(request.cookies.get(SESSION_COOKIE)) is None:
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
             raise HTTPException(401, "请先登录后再使用一键精剪")
-        if len(videos) > MAX_VIDEOS:
-            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
         if anchor not in ANCHORS:
             raise HTTPException(400, f"未知的识别方式: {anchor}")
         if kill_pre < 0 or kill_post < 0 or kill_pre + kill_post <= 0:
             raise HTTPException(400, "左右时长必须大于 0")
 
-        batch = upload_dir / uuid.uuid4().hex[:12]
+        # 两种入参：直接 multipart，或先分片上传再传会话 ID
+        session_ids = [s for s in (video_sessions or "").split(",") if s.strip()]
+        if not videos and not session_ids:
+            raise HTTPException(400, "没有上传任何视频")
+        if not reference and not reference_session:
+            raise HTTPException(400, "没有上传参考视频")
+        if len(videos) + len(session_ids) > MAX_VIDEOS:
+            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
+
+        key = (idempotency_key or "").strip()
+        if len(key) > 128:
+            raise HTTPException(400, "提交标识过长")
+        if key:
+            existing = oneclick_manager.get_by_submission_key(user.id, key)
+            if existing is not None:
+                # 重复提交不重复建任务，直接返回已有任务
+                return JSONResponse(existing.snapshot(), status_code=202)
+
+        request_id = uuid.uuid4().hex[:12]
+        # 目录名必须与任务 id 同前缀，否则 retention 的 glob 永远匹配不到，
+        # 上传的原片会永久残留在磁盘上。
+        job_id_hint = uuid.uuid4().hex[:12]
+        batch = upload_dir / job_id_hint
         batch.mkdir(parents=True, exist_ok=True)
+        started = time.time()
+        total_bytes = 0
         try:
-            video_paths = [await _save_upload(v, batch, VIDEO_SUFFIXES) for v in videos]
-            reference_path = await _save_upload(reference, batch, VIDEO_SUFFIXES)
-            out_dir = output_dir / f"oneclick_{uuid.uuid4().hex[:12]}"
-            result = one_click_refine(
-                video_paths,
-                reference_path,
-                out_dir,
+            budget = [0, MAX_REQUEST_MB * 1024 * 1024]
+            video_paths = [
+                await _save_upload(item, batch, VIDEO_SUFFIXES, budget=budget)
+                for item in videos
+            ]
+            # 分片上传的文件：拷进本任务目录，避免依赖会话目录的清理时机
+            for sid in session_ids:
+                try:
+                    src = chunk_manager.merged_path(session_id=sid, user_id=user.id)
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                target = batch / f"{sid}_{src.name}"
+                shutil.copyfile(src, target)
+                budget[0] += target.stat().st_size
+                video_paths.append(target)
+            if reference is not None:
+                reference_path = await _save_upload(
+                    reference, batch, VIDEO_SUFFIXES, budget=budget
+                )
+            else:
+                try:
+                    src = chunk_manager.merged_path(
+                        session_id=reference_session, user_id=user.id
+                    )
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                reference_path = batch / f"ref_{src.name}"
+                shutil.copyfile(src, reference_path)
+                budget[0] += reference_path.stat().st_size
+            total_bytes = budget[0]
+
+            job = oneclick_manager.submit(
+                user_id=user.id,
+                job_id=job_id_hint,
+                video_paths=video_paths,
+                reference_path=reference_path,
                 anchor=anchor,
                 kill_pre=kill_pre,
                 kill_post=kill_post,
+                submission_key=key,
+                total_bytes=total_bytes,
             )
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "output": result.output.name,
-                    "download_url": f"/api/oneclick/download?dir={out_dir.name}",
-                    "video_url": f"/api/oneclick/download?dir={out_dir.name}&inline=1",
-                    "duration_sec": round(result.duration, 2),
-                    "clip_count": result.clip_count,
-                    "reference": result.reference_summary,
-                    "applied_look": result.applied_look,
-                    "applied_transition": result.applied_transition,
-                    "notes": result.notes,
-                },
-                status_code=200,
+            _log_upload(
+                request_id=request_id,
+                user_id=user.id,
+                job_id=job.id,
+                files=len(video_paths) + 1,
+                bytes_received=total_bytes,
+                elapsed=time.time() - started,
+                status=202,
+                stage="uploaded",
             )
-        except OneClickError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except HTTPException:
+            return JSONResponse(job.snapshot(), status_code=202)
+        except HTTPException as exc:
+            _log_upload(
+                request_id=request_id,
+                user_id=user.id,
+                job_id="",
+                files=len(videos) + 1,
+                bytes_received=total_bytes,
+                elapsed=time.time() - started,
+                status=exc.status_code,
+                stage="upload",
+                error=str(exc.detail),
+            )
+            shutil.rmtree(batch, ignore_errors=True)
             raise
-        except Exception as exc:  # noqa: BLE001 - 兜底成可读错误
-            raise HTTPException(500, f"一键精剪失败: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001
+            _log_upload(
+                request_id=request_id,
+                user_id=user.id,
+                job_id="",
+                files=len(videos) + 1,
+                bytes_received=total_bytes,
+                elapsed=time.time() - started,
+                status=500,
+                stage="upload",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            shutil.rmtree(batch, ignore_errors=True)
+            raise
 
-    @app.get("/api/oneclick/download")
-    def one_click_download(dir: str, inline: int = 0) -> FileResponse:
-        """取一键精剪的成片。dir 只能是 output_dir 下的一级目录名。"""
-        if not dir or "/" in dir or "\\" in dir or ".." in dir:
-            raise HTTPException(400, "参数不合法")
-        target_dir = (output_dir / dir).resolve()
-        try:
-            target_dir.relative_to(output_dir.resolve())
-        except ValueError as exc:
-            raise HTTPException(400, "参数不合法") from exc
-        # 优先给混音版，其次纯画面版
+    @app.get("/api/oneclick")
+    def one_click_list(request: Request, limit: int = 20) -> dict:
+        """当前用户的一键精剪任务列表（刷新页面后仍可查看）。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        jobs = oneclick_manager.list_for_user(user.id, limit=limit)
+        return {"jobs": [job.snapshot() for job in jobs]}
+
+    @app.get("/api/oneclick/{job_id}")
+    def one_click_status(job_id: str, request: Request) -> dict:
+        """任务状态与真实阶段进度。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        job = oneclick_manager.get(job_id)
+        if job is None or job.user_id != user.id:
+            raise HTTPException(404, "任务不存在")
+        return job.snapshot()
+
+    def _oneclick_output(job_id: str, request: Request):
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        job = oneclick_manager.get(job_id)
+        if job is None or job.user_id != user.id:
+            raise HTTPException(404, "任务不存在")
+        if job.status != "done":
+            raise HTTPException(409, "成片还没准备好")
         for name in ("oneclick_mixed.mp4", "oneclick_final.mp4"):
-            candidate = target_dir / name
+            candidate = Path(job.work_dir) / name
             if candidate.is_file():
-                return FileResponse(
-                    candidate,
-                    media_type="video/mp4",
-                    filename=f"kingclip_oneclick_{dir[-6:]}.mp4",
-                    content_disposition_type="inline" if inline else "attachment",
-                )
-        raise HTTPException(404, "成片不存在或已被清理")
+                return candidate
+        raise HTTPException(410, "成片文件已被清理")
+
+    @app.get("/api/oneclick/{job_id}/video")
+    def one_click_video(job_id: str, request: Request) -> FileResponse:
+        return FileResponse(
+            _oneclick_output(job_id, request),
+            media_type="video/mp4",
+            filename=f"kingclip_oneclick_{job_id}.mp4",
+            content_disposition_type="inline",
+        )
+
+    @app.get("/api/oneclick/{job_id}/download")
+    def one_click_download(job_id: str, request: Request) -> FileResponse:
+        return FileResponse(
+            _oneclick_output(job_id, request),
+            media_type="video/mp4",
+            filename=f"kingclip_oneclick_{job_id}.mp4",
+            content_disposition_type="attachment",
+        )
+
+    # ---------- 分片上传：大文件不再要求用户压缩 ----------
+    @app.post("/api/upload/start")
+    def upload_start(request: Request, body: dict) -> dict:
+        """创建上传会话。客户端据此决定切多少片。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录后再上传")
+        try:
+            session = chunk_manager.start(
+                user_id=user.id,
+                filename=str(body.get("filename") or ""),
+                total_size=int(body.get("total_size") or 0),
+                chunk_size=int(body.get("chunk_size") or 0) or CHUNK_SIZE,
+            )
+        except (ChunkUploadError, ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return session.snapshot()
+
+    @app.post("/api/upload/{session_id}/chunk/{index}")
+    async def upload_chunk(
+        session_id: str, index: int, request: Request
+    ) -> dict:
+        """收一个分片。重复传同一片是幂等的，方便客户端重试。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录后再上传")
+        data = await request.body()
+        if not data:
+            raise HTTPException(400, "分片内容为空")
+        try:
+            return chunk_manager.put_chunk(
+                session_id=session_id, user_id=user.id, index=index, data=data
+            )
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/upload/{session_id}")
+    def upload_status(session_id: str, request: Request) -> dict:
+        """查已收到哪些分片——断线后据此续传。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        try:
+            return chunk_manager.get(session_id, user.id).snapshot()
+        except ChunkUploadError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/api/upload/{session_id}/complete")
+    def upload_complete(session_id: str, request: Request) -> dict:
+        """合并分片并校验总大小。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        try:
+            path = chunk_manager.complete(session_id=session_id, user_id=user.id)
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            "session_id": session_id,
+            "filename": path.name,
+            "size": path.stat().st_size,
+            "ready": True,
+        }
 
     @app.get("/api/health")
     def health() -> dict:
@@ -212,12 +458,15 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             raise HTTPException(400, "左右时长之和必须大于 0")
 
         # 产品规则：登录后才能使用。未登录直接拒绝，不靠前端隐藏按钮。
-        if auth.resolve_session(request.cookies.get(SESSION_COOKIE)) is None:
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
             raise HTTPException(401, "请先登录后再提交剪辑任务")
 
-        key = (idempotency_key or "").strip()
-        if len(key) > 128:
+        raw_key = (idempotency_key or "").strip()
+        if len(raw_key) > 128:
             raise HTTPException(400, "提交标识过长")
+        # 内存里的去重字典同样按用户隔离
+        key = f"{user.id}:{raw_key}" if raw_key else ""
         reserved = False
         if key:
             with submissions_lock:
@@ -229,7 +478,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                     if existing is not None:
                         return JSONResponse(existing.snapshot(), status_code=202)
                     submissions.pop(key, None)
-                existing = manager.get_by_submission_key(key)
+                existing = manager.get_by_submission_key(raw_key, user.id)
                 if existing is not None:
                     submissions[key] = existing.id
                     return JSONResponse(existing.snapshot(), status_code=202)
@@ -240,16 +489,20 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         batch.mkdir(parents=True, exist_ok=True)
         succeeded = False
         try:
-            video_paths = [await _save_upload(u, batch, VIDEO_SUFFIXES) for u in videos]
+            budget = [0, MAX_REQUEST_MB * 1024 * 1024]
+            video_paths = [
+                await _save_upload(u, batch, VIDEO_SUFFIXES, budget=budget)
+                for u in videos
+            ]
 
             bgm_path: Path | None = None
             bgm_source = ""
             if bgm_audio is not None and bgm_audio.filename:
-                raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES)
+                raw = await _save_upload(bgm_audio, batch, AUDIO_SUFFIXES, budget=budget)
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "自定义音频"
             elif bgm_video is not None and bgm_video.filename:
-                raw = await _save_upload(bgm_video, batch, VIDEO_SUFFIXES)
+                raw = await _save_upload(bgm_video, batch, VIDEO_SUFFIXES, budget=budget)
                 bgm_path = extract_audio(raw, batch / "bgm.m4a")
                 bgm_source = "从参考视频提取"
 

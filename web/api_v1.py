@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from web.auth import SESSION_COOKIE, AuthError, AuthService
 from web.jobs import JobError, JobManager
+from web.middleware import safe_redirect_path
 
 
 class RegisterBody(BaseModel):
@@ -123,9 +125,8 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
             _user, token = auth.exchange_code(provider, code, context["code_verifier"])
         except AuthError as exc:
             raise HTTPException(400, str(exc)) from exc
-        target = context.get("redirect_to") or "/"
-        if not target.startswith("/"):
-            target = "/"
+        # 用 safe_redirect_path：startswith("/") 会放过 //evil.com 这种协议相对 URL
+        target = safe_redirect_path(context.get("redirect_to") or "/")
         response = RedirectResponse(target, status_code=303)
         _set_cookie(response, token)
         return response
@@ -288,7 +289,7 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
             )
 
         assert job.work_dir is not None
-        out_path = job.work_dir / "edit_final.mp4"
+        out_path = job.work_dir / f"edit_final_{uuid.uuid4().hex[:8]}.mp4"
         pipeline_cfg = load_pipeline_config(manager.config_path)
         clip_cfg = ClipConfig(
             preset=pipeline_cfg.clip.preset,
@@ -297,16 +298,28 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
             subtitle=pipeline_cfg.clip.subtitle,
         )
         try:
+            # 每次渲染用独立工作目录：同一个 job 并发渲染时，
+            # 共用 seg_000.mp4 / timeline 目录会互相覆盖，产出损坏文件。
+            render_work = Path(job.work_dir) / f"render_{uuid.uuid4().hex[:8]}"
+            render_work.mkdir(parents=True, exist_ok=True)
             result = render_timeline(
                 clips,
                 out_path,
                 config=clip_cfg,
-                work_dir=job.work_dir,
+                work_dir=render_work,
                 width=1280,
                 height=720,
             )
         except Exception as exc:  # noqa: BLE001 - 渲染失败要返回可读原因
             raise HTTPException(500, f"渲染失败: {exc}") from exc
+
+        # 渲染成功后改成约定名，前端与下载端点不需要知道随机后缀。
+        # 用 replace 而不是 copy：同一文件系统内是原子操作。
+        final = Path(job.work_dir) / "edit_final.mp4"
+        try:
+            Path(out_path).replace(final)
+        except OSError as exc:
+            raise HTTPException(500, f"无法写入成片: {exc}") from exc
 
         return {
             "output": "edit_final.mp4",
@@ -319,20 +332,26 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
 
     # ---------- 参考视频风格分析 ----------
     @router.post("/reference/analyze")
-    async def analyze_reference_video(
+    def analyze_reference_video(
         request: Request,
         video: UploadFile = File(...),
     ) -> dict:
         """分析参考视频用了什么剪辑手法，并给出可套用的预设。
 
-        不要求登录：分析只在服务端临时处理文件，不读取任何用户数据。
-        但要限制文件类型与大小，避免被当成任意文件上传口。
+        注意这里是同步 def：FastAPI 会把它放进线程池。
+        如果写成 async def，FFmpeg + OpenCV 的几十秒分析会阻塞事件循环，
+        期间所有请求（含上传和健康检查）都会卡住。
+
+        必须登录：这是重资源操作（512MB 上传 + FFmpeg），匿名调用可以打满 CPU。
         """
         import shutil
         import tempfile
         import uuid
 
         from kingclip.refstyle import RefStyleError, analyze_reference
+
+        if current_user(request) is None:
+            raise HTTPException(401, "请先登录后再分析参考视频")
 
         suffix = Path(video.filename or "").suffix.lower()
         if suffix not in {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v"}:
@@ -343,7 +362,7 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
         size = 0
         try:
             with target.open("wb") as fh:
-                while chunk := await video.read(1024 * 1024):
+                while chunk := video.file.read(1024 * 1024):
                     size += len(chunk)
                     if size > 512 * 1024 * 1024:
                         raise HTTPException(413, "参考视频超过 512MB")
@@ -373,12 +392,21 @@ def build_router(manager: JobManager, auth: AuthService) -> APIRouter:
 
 
 def _set_cookie(response: Response, token: str) -> None:
+    """下发会话 Cookie。
+
+    secure 只在 HTTPS 环境下开：本地 http://127.0.0.1 开发时开了会导致登录失效。
+    部署环境有 PORT 环境变量（说明在反向代理后面），此时启用。
+    """
+    import os
+
+    secure = bool(os.environ.get("PORT")) or os.environ.get("KINGCLIP_COOKIE_SECURE") == "1"
     response.set_cookie(
         SESSION_COOKIE,
         token,
         max_age=30 * 24 * 3600,
         httponly=True,
         samesite="lax",
+        secure=secure,
         path="/",
     )
 

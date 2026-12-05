@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=oneclick-17" />
+<link rel="stylesheet" href="/style.css?v=chunk-20" />
 </head>
 <body>
 <header class="topbar">
@@ -104,8 +104,8 @@
       <input type="file" id="video-input" accept="video/*" multiple hidden />
       <div class="dz-icon">＋</div>
       <p class="dz-main">点击选择录屏<span class="drop-hint">，或把视频拖到这里</span></p>
-      <p class="dz-sub">mp4 / mov / mkv · 建议单个不超过 200MB</p>
-      <p class="dz-sub dz-warn" id="upload-size-hint">线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。</p>
+      <p class="dz-sub">mp4 / mov / mkv · 支持大文件分片上传，断线可续</p>
+      <p class="dz-sub dz-warn" id="upload-size-hint">大文件自动切块传输，中断后重试会从断点继续，无需手动压缩。</p>
     </label>
     <ul class="filelist" id="video-list"></ul>
   </section>
@@ -158,12 +158,17 @@
       <span class="picked" id="oneclick-reference-name">未选择</span>
     </div>
     <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
+    <div class="oneclick-progress hidden" id="oneclick-progress">
+      <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
+      <span class="oneclick-stage" id="oneclick-stage">准备中</span>
+    </div>
     <p class="muted small" id="oneclick-status">
       需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。
     </p>
     <div class="oneclick-result hidden" id="oneclick-result">
       <video id="oneclick-video" playsinline controls preload="metadata"></video>
       <dl class="refstyle-stats" id="oneclick-stats"></dl>
+      <p class="oneclick-verify" id="oneclick-verify"></p>
       <a id="oneclick-download" class="primary" download>下载成片</a>
     </div>
   </section>
@@ -505,6 +510,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=oneclick-17"></script>
+<script src="/app.js?v=chunk-20"></script>
 </body>
 </html>

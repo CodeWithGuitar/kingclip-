@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -84,6 +85,20 @@ def _read_exact(stream, size: int) -> bytes | None:
     return b"".join(chunks)
 
 
+# 抽帧看门狗超时（秒）。单个视频解析不该超过这么久；
+# 超时说明文件损坏或编码异常，继续等只会堵死队列。
+FRAME_WATCHDOG_SEC = 180
+
+
+def _kill_if_alive(proc: subprocess.Popen) -> None:
+    """看门狗触发：强杀卡死的 ffmpeg。"""
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except OSError:
+        pass
+
+
 def iter_frames(
     meta: VideoMeta,
     *,
@@ -118,8 +133,16 @@ def iter_frames(
     drainer.start()
 
     produced = 0
+    # 看门狗：损坏或卡死的视频会让 ffmpeg 永久挂住，
+    # 单 worker 架构下一个卡死的任务会把整个队列堵死，所以必须有硬超时。
+    watchdog = threading.Timer(FRAME_WATCHDOG_SEC, _kill_if_alive, args=(proc,))
+    watchdog.daemon = True
+    watchdog.start()
     try:
         while True:
+            if proc.poll() is not None and proc.stdout is not None:
+                # ffmpeg 已退出（例如被看门狗杀掉），不再阻塞读管道
+                break
             buf = _read_exact(proc.stdout, frame_bytes)
             if buf is None:
                 break
@@ -129,9 +152,11 @@ def iter_frames(
             if max_frames and produced >= max_frames:
                 break
     finally:
+        watchdog.cancel()
         if proc.poll() is None:
             proc.kill()
-        proc.wait(timeout=10)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=10)
         drainer.join(timeout=2)
 
     if produced == 0:

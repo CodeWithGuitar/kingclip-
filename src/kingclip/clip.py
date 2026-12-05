@@ -266,6 +266,60 @@ def _double_bitrate(value: str) -> str:
     return value
 
 
+# 编码器降级链：优先 libx264（画质与体积最好），
+# 云端沙箱的 ffmpeg 可能编译时没带 libx264，这时退到内置编码器，
+# 否则整个剪辑链路会在「Encoder not found」上全线失败。
+_ENCODER_FALLBACKS: tuple[tuple[str, ...], ...] = (
+    ("-c:v", "libx264", "-preset", "{preset}", "-crf", "{crf}"),
+    ("-c:v", "libopenh264", "-b:v", "{bitrate}"),
+    ("-c:v", "mpeg4", "-q:v", "3"),
+    ("-c:v", "libvpx-vp9", "-crf", "{crf}", "-b:v", "0"),
+)
+_available_encoder: str | None = None
+
+
+def _pick_encoder() -> tuple[str, ...]:
+    """探测本机 ffmpeg 支持哪个编码器，结果缓存。"""
+    global _available_encoder
+    if _available_encoder is not None:
+        return _available_encoder
+
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True, text=True, timeout=60,
+        )
+        listing = proc.stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        listing = ""
+
+    for template in _ENCODER_FALLBACKS:
+        name = template[1]
+        if name in listing:
+            _available_encoder = name
+            return name
+    # 一个都没探测到：仍用 libx264，让报错明确
+    _available_encoder = "libx264"
+    return _available_encoder
+
+
+def _encoder_args(config) -> list[str]:
+    """按可用编码器生成参数。"""
+    name = _pick_encoder()
+    for template in _ENCODER_FALLBACKS:
+        if template[1] != name:
+            continue
+        return [
+            part.format(
+                preset=getattr(config, "preset", "medium"),
+                crf=getattr(config, "crf", 20),
+                bitrate=getattr(config, "max_bitrate", "8M"),
+            )
+            for part in template
+        ]
+    return ["-c:v", name]
+
+
 def cut_segment(
     video: str | Path,
     plan: ClipPlan,
@@ -363,7 +417,8 @@ def cut_segment(
         "-map", "0:v:0", "-map", "0:a?",
         *filter_args,
         *audio_args,
-        "-c:v", "libx264", "-preset", config.preset, "-crf", str(config.crf),
+        # 走编码器降级链：云端沙箱的 ffmpeg 可能没有 libx264
+        *_encoder_args(config),
         *rate_args,
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", config.audio_bitrate, "-ac", "2",

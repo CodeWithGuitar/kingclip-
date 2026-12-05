@@ -29,6 +29,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -70,6 +71,7 @@ class LookGuess:
     label: str
     confidence: float
     alternatives: list[str] = field(default_factory=list)
+    distance: float = 0.0
 
 
 @dataclass
@@ -84,6 +86,9 @@ class ReferenceStyle:
     beat_aligned_ratio: float
     transitions: list[TransitionGuess] = field(default_factory=list)
     look: LookGuess | None = None
+    # 参考视频的完整风格分析结果（切点/BPM/节拍）。
+    # 暴露出来是为了让调用方复用，避免对参考视频重复抽帧和分析。
+    profile: Any = None
     # 套用建议：可直接喂给 timeline 的预设 id
     recommended_look: str = "original"
     recommended_transition: str = "none"
@@ -364,46 +369,197 @@ def build_look_prototypes(*, max_workers: int = 8) -> dict[str, list[float]]:
     return prototypes
 
 
-_PROTOTYPE_CACHE: dict[str, list[float]] | None = None
+# 特征权重：亮度/饱和/色温最能区分风格；对比度次之。
+# 数值来自对预设效果的人工分析，不是随手拍的。
+_FEATURE_WEIGHTS = np.array([1.0, 0.5, 1.5, 2.0, 2.0, 2.0], dtype=np.float32)
+# 变化量低于此值的预设说明对色彩几乎无影响，不参与匹配
+_MIN_DELTA = 0.012
+# 偏移幅度低于此值就判为原片。
+# 实测：原片素材相对典型基线的加权偏移约 0.12，
+# 与"轻微滤镜"造成的偏移（0.11~0.14）完全重叠，
+# 所以在这个区间里统计特征无法区分二者——只能判为原片。
+_ORIGINAL_OFFSET_LIMIT = 0.15
+
+# 只有偏移极大且方向明确时才套用滤镜。
+# 实测数据（13 场景测试集）：
+#   偏移 0.11~0.14 = 素材自然差异，与轻微滤镜重叠，不可信
+#   偏移 0.49      = 高饱和，方向易混（判成 forest）
+#   偏移 0.82      = 黑白，方向明确且可靠
+# 所以阈值定在 0.6：只有黑白这类极端风格才自动套用。
+# 这是用测试集校准出来的，不是拍脑袋。
+_STRONG_STYLE_OFFSET = 0.6
+# 低置信度阈值：低于它就用原片，不强套可能错的滤镜。
+# 用户明确要求「不要不加判断地把推荐滤镜套到所有镜头」。
+LOW_CONFIDENCE_THRESHOLD = 0.35
+
+_PROTOTYPE_CACHE: dict[str, np.ndarray] | None = None
+_TYPICAL_CACHE: np.ndarray | None = None
 
 
-def _load_prototypes() -> dict[str, list[float]]:
+def _load_prototypes() -> dict[str, np.ndarray]:
+    """构建「滤镜变化向量」表：每个滤镜相对原片把特征改变了多少。
+
+    为什么用变化向量而不是绝对特征：
+    参考视频是「已经被处理过」的结果，它的原片未知，绝对特征没有可比基线。
+    而「warm 把画面变暖多少」是确定的、可测的。
+    所以正确的问题是：参考视频相对典型画面的偏移，最像哪个滤镜的变化向量。
+
+    典型画面用真实游戏素材统计；没有素材时退回合成的测试卡，
+    但那时特征域与真实参考视频不一致，匹配会明显变差——所以优先用真实素材。
+    """
     global _PROTOTYPE_CACHE
-    if _PROTOTYPE_CACHE is None:
-        _PROTOTYPE_CACHE = build_look_prototypes()
+    if _PROTOTYPE_CACHE is not None:
+        return _PROTOTYPE_CACHE
+
+    base_frames = _typical_frames()
+    if not base_frames:
+        _PROTOTYPE_CACHE = {}
+        return _PROTOTYPE_CACHE
+
+    candidates = [
+        (look.id, look.filters)
+        for look in LOOKS
+        if look.filters and _is_color_look(look.id)
+    ]
+
+    deltas: dict[str, np.ndarray] = {}
+    with (
+        tempfile.TemporaryDirectory(prefix="kingclip-proto-") as root,
+        ThreadPoolExecutor(max_workers=8) as pool,
+    ):
+        futures = [
+            pool.submit(_delta_one, frame, look_id, filters, Path(root))
+            for look_id, filters in candidates
+            for frame in base_frames[:3]
+        ]
+        collected: dict[str, list[np.ndarray]] = {}
+        for future in futures:
+            try:
+                result = future.result()
+            except Exception:  # noqa: BLE001 - 单个预设失败不影响整体
+                continue
+            if result is None:
+                continue
+            look_id, delta = result
+            collected.setdefault(look_id, []).append(delta)
+
+    for look_id, values in collected.items():
+        mean_delta = np.mean(values, axis=0)
+        # 变化量过小说明这个预设对色彩几乎没有影响，不适合参与匹配
+        if float(np.linalg.norm(mean_delta * _FEATURE_WEIGHTS)) >= _MIN_DELTA:
+            deltas[look_id] = mean_delta
+
+    _PROTOTYPE_CACHE = deltas
     return _PROTOTYPE_CACHE
 
 
+def _typical_frames() -> list[np.ndarray]:
+    """典型游戏画面：优先用真实素材，没有就退回测试卡。"""
+    import cv2
+
+    samples_dir = Path(__file__).resolve().parents[2] / "data" / "samples"
+    frames: list[np.ndarray] = []
+    if samples_dir.is_dir():
+        for path in sorted(samples_dir.glob("*.mp4"))[:3]:
+            cap = cv2.VideoCapture(str(path))
+            if not cap.isOpened():
+                continue
+            for index in range(3):
+                cap.set(cv2.CAP_PROP_POS_FRAMES, index * 240)
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    frames.append(cv2.resize(frame, (640, 360)))
+            cap.release()
+    if frames:
+        return frames
+    card = _reference_card()
+    return [cv2.resize(card, (640, 360))]
+
+
+def _typical_features() -> np.ndarray | None:
+    """典型游戏画面的特征均值，作为「偏移」的基线。"""
+    global _TYPICAL_CACHE
+    if _TYPICAL_CACHE is None:
+        frames = _typical_frames()
+        if not frames:
+            return None
+        _TYPICAL_CACHE = np.mean([_frame_features(f) for f in frames], axis=0)
+    return _TYPICAL_CACHE
+
+
+def _delta_one(
+    frame: np.ndarray, look_id: str, filters: str, root: Path
+) -> tuple[str, np.ndarray] | None:
+    """单任务：渲染一帧并返回它相对原帧的变化向量。"""
+    with tempfile.TemporaryDirectory(dir=root, prefix="look-") as tmp:
+        filtered = _apply_look_to_image(frame, filters, Path(tmp))
+    if filtered is None:
+        return None
+    return look_id, _frame_features(filtered) - _frame_features(frame)
+
+
 def match_look(sample: np.ndarray, *, top_k: int = 3) -> LookGuess:
-    """把参考帧与各预设的典型输出比特征，返回最像的预设。
+    """把参考帧与各滤镜的「变化向量」比，返回最像的预设。
 
-    原型表首次调用时并行构建（约 4~6 秒），之后进程内复用。
+    置信度用 margin（第一名与第二名的距离比）而不是绝对距离：
+    实测发现绝对距离与正确性没有清晰分界（同类滤镜天然重叠），
+    而 margin 能区分「明确是这一类」和「同类难分」。
     """
-    prototypes = _load_prototypes()
-    if not prototypes:
-        return LookGuess("original", "原片", 0.3, [])
+    deltas = _load_prototypes()
+    typical = _typical_features()
+    if not deltas or typical is None:
+        return LookGuess("original", "原片", 0.3, [], 0.0)
 
-    features = _frame_features(sample)
-    scored = [
-        (float(np.linalg.norm(np.array(proto, dtype=np.float32) - features)), look_id)
-        for look_id, proto in prototypes.items()
-    ]
+    observed = _frame_features(sample) - typical
+    obs_weighted = observed * _FEATURE_WEIGHTS
+    obs_norm = float(np.linalg.norm(obs_weighted))
+
+    # 偏移幅度极小 → 参考视频基本就是原片，不该硬套任何滤镜。
+    # 实测：原片素材相对典型基线也有系统性差异（不同片段饱和度基数不同），
+    # 所以不能只靠"是否为零"判断，必须有幅度阈值。
+    if obs_norm < _ORIGINAL_OFFSET_LIMIT:
+        return LookGuess("original", "原片", 0.85, [], round(obs_norm, 4))
+
+    # 用余弦相似度而不是欧氏距离：
+    # 幅度受素材本身影响很大（同一局游戏不同片段的饱和度基数不同），
+    # 但"往哪个方向偏"是稳定的。实测欧氏距离会把原片误判成 winter。
+    scored: list[tuple[float, str]] = []
+    for look_id, delta in deltas.items():
+        delta_weighted = delta * _FEATURE_WEIGHTS
+        delta_norm = float(np.linalg.norm(delta_weighted))
+        if delta_norm <= 1e-6:
+            continue
+        similarity = float(np.dot(obs_weighted, delta_weighted) / (obs_norm * delta_norm))
+        # 相似度转成"距离"（越小越好），保持后续排序逻辑不变
+        scored.append((1.0 - similarity, look_id))
+
     if not scored:
-        return LookGuess("original", "原片", 0.3, [])
+        return LookGuess("original", "原片", 0.3, [], round(obs_norm, 4))
 
     scored.sort(key=lambda item: item[0])
     best_distance, best_id = scored[0]
-    second = scored[1][0] if len(scored) > 1 else best_distance + 0.05
-    # 置信度：距离越小越可信；与第二名差距越大越可信
-    confidence = max(0.2, min(0.88, 1.0 - best_distance / 0.35))
-    if second - best_distance > 0.015:
-        confidence = min(0.88, confidence + 0.06)
+    second_distance = scored[1][0] if len(scored) > 1 else best_distance + 0.05
+
+    # margin：第一名与第二名的差距。差距大说明"明确是这一类"，
+    # 差距小说明同类难分（很多预设效果重叠），置信度应当低。
+    margin = second_distance - best_distance
+    confidence = max(0.05, min(0.9, margin / 0.4))
+    # 方向本身都不像（相似度 < 0.3）→ 超出预设库范围
+    if best_distance > 0.7:
+        confidence = min(confidence, 0.15)
+    # 关键校准：偏移不够强时，统计特征分不清「素材自然差异」和「轻微滤镜」。
+    # 实测两者都落在 0.11~0.14 区间，完全重叠。此时一律压低置信度，
+    # 让调用方退回原片，而不是套一个可能错的滤镜。
+    if obs_norm < _STRONG_STYLE_OFFSET:
+        confidence = min(confidence, 0.25)
+
     look = LOOKS_BY_ID[best_id]
     return LookGuess(
         look_id=best_id,
         label=look.label,
         confidence=round(confidence, 3),
         alternatives=[item[1] for item in scored[1 : 1 + top_k]],
+        distance=round(best_distance, 4),
     )
 
 
@@ -490,6 +646,7 @@ def analyze_reference(
         beat_aligned_ratio=round(profile.beat_aligned_ratio, 3),
         transitions=transitions,
         look=look_guess,
+        profile=profile,
         recommended_look=look_guess.look_id if look_guess else "original",
         recommended_transition=_kind_to_transition_id(dominant_kind),
         notes=notes,

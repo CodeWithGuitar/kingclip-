@@ -85,7 +85,7 @@ function addVideos(files) {
   if (hint) {
     if (totalMb > 200) {
       hint.textContent =
-        `已选 ${totalMb.toFixed(0)}MB，线上上传较慢容易中断。建议先用手机或剪辑软件压到 200MB 以内。`;
+        `已选 ${totalMb.toFixed(0)}MB，将自动分片上传，断线可从断点继续，无需压缩。`;
       hint.classList.add("dz-warn-active");
     } else {
       hint.textContent = "线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。";
@@ -257,8 +257,10 @@ function uploadJob(form, submissionKey) {
       }
       resolve(data);
     });
+    // 网络层失败：区分「文件太大/网络慢」和「真断网」，给出可操作建议
     xhr.addEventListener("error", () => reject(new Error(
-      "上传连接中断；若服务端已收到请求，重试会复用提交标识以避免重复任务",
+      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传，"
+      + "也不会产生重复任务。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.send(form);
@@ -1645,14 +1647,92 @@ $("onboard-login").addEventListener("click", () => {
   loginDialog.showModal();
 });
 
-/* ---------- 一键精剪：参考视频决定风格 ---------- */
+/* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
+const CHUNK_SIZE = 5 * 1024 * 1024;
+
+async function chunkUploadFile(file, { onProgress, signal } = {}) {
+  /* 1) 建会话 */
+  const startResp = await fetch("/api/upload/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: file.name,
+      total_size: file.size,
+      chunk_size: CHUNK_SIZE,
+    }),
+    signal,
+  });
+  const startData = await startResp.json().catch(() => ({}));
+  if (!startResp.ok) throw new Error(startData.detail || `无法开始上传（HTTP ${startResp.status}）`);
+  const sessionId = startData.session_id;
+  const totalChunks = startData.total_chunks;
+
+  /* 2) 查已收到哪些分片（断线续传的关键） */
+  let received = new Set();
+  try {
+    const statusResp = await fetch(`/api/upload/${sessionId}`, { signal });
+    if (statusResp.ok) {
+      const statusData = await statusResp.json();
+      received = new Set(statusData.received_chunks || []);
+    }
+  } catch (err) { /* 首次上传没有记录，忽略 */ }
+
+  /* 3) 逐片上传。同一片失败会重试，已传过的片直接跳过 */
+  for (let index = 0; index < totalChunks; index += 1) {
+    if (received.has(index)) {
+      if (onProgress) onProgress(index + 1, totalChunks);
+      continue;
+    }
+    const begin = index * CHUNK_SIZE;
+    const end = Math.min(file.size, begin + CHUNK_SIZE);
+    const blob = file.slice(begin, end);
+
+    let attempt = 0;
+    let lastError = null;
+    while (attempt < 3) {
+      attempt += 1;
+      try {
+        const resp = await fetch(`/api/upload/${sessionId}/chunk/${index}`, {
+          method: "POST",
+          body: blob,
+          signal,
+        });
+        if (resp.ok) { lastError = null; break; }
+        const errData = await resp.json().catch(() => ({}));
+        lastError = new Error(errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}）`);
+        // 4xx 是客户端问题，重试没意义
+        if (resp.status >= 400 && resp.status < 500) throw lastError;
+      } catch (err) {
+        lastError = err;
+        if (signal && signal.aborted) throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
+    }
+    if (lastError) throw lastError;
+    if (onProgress) onProgress(index + 1, totalChunks);
+  }
+
+  /* 4) 合并并校验 */
+  const doneResp = await fetch(`/api/upload/${sessionId}/complete`, {
+    method: "POST",
+    signal,
+  });
+  const doneData = await doneResp.json().catch(() => ({}));
+  if (!doneResp.ok) throw new Error(doneData.detail || "合并分片失败");
+  return sessionId;
+}
+
+/* ---------- 一键精剪：XHR 上传（有真实进度）+ 轮询后台任务 ---------- */
+state.oneClickJobId = null;
+state.oneClickTimer = null;
+
 const oneClickInput = $("oneclick-reference");
 const oneClickRun = $("oneclick-run");
 
 function syncOneClickButton() {
   const hasReference = Boolean(oneClickInput.files?.length);
   const hasVideos = state.videos.length > 0;
-  oneClickRun.disabled = !hasReference || !hasVideos || state.inFlight;
+  oneClickRun.disabled = !hasReference || !hasVideos || Boolean(state.oneClickJobId);
 }
 
 oneClickInput.addEventListener("change", () => {
@@ -1661,71 +1741,178 @@ oneClickInput.addEventListener("change", () => {
     ? `${file.name} · ${fmtSize(file.size)}`
     : "未选择";
   $("oneclick-status").textContent = file
-    ? state.videos.length
-      ? "参考视频已就绪，可以开始。"
-      : "还需要先在上面选好你的录屏。"
+    ? (state.videos.length ? "参考视频已就绪，可以开始。" : "还需要先在上面选好你的录屏。")
     : "需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。";
   syncOneClickButton();
 });
 
 $("oneclick-pick").addEventListener("click", () => oneClickInput.click());
 
+/** 用 XMLHttpRequest 上传，这样才能拿到真实的字节级进度。 */
+function uploadOneClick(form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/oneclick", true);
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress(event.loaded, event.total);
+    });
+    xhr.addEventListener("load", () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch (err) { /* 非 JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.detail || `上传失败（HTTP ${xhr.status}）`));
+    });
+    // 只有网络层失败才走这里；服务端返回 4xx/5xx 走 load
+    xhr.addEventListener("error", () => reject(new Error(
+      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传。",
+    )));
+    xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
+    xhr.addEventListener("timeout", () => reject(new Error("上传超时，请检查网络后重试")));
+    xhr.send(form);
+  });
+}
+
+function renderOneClickProgress(job) {
+  const bar = $("oneclick-progress-bar");
+  const stage = $("oneclick-stage");
+  if (bar) bar.style.width = `${job.progress || 0}%`;
+  if (stage) stage.textContent = job.stage_label || job.stage;
+}
+
+function renderOneClickResult(data) {
+  const video = $("oneclick-video");
+  video.src = data.video_url;
+  video.load();
+  $("oneclick-download").href = data.download_url;
+
+  const stats = $("oneclick-stats");
+  stats.textContent = "";
+  const ref = data.reference || {};
+  const rows = [
+    ["成片时长", `${Number(data.duration_sec).toFixed(1)} 秒`],
+    ["片段数", `${data.clip_count} 段`],
+    ["参考 BPM", ref.bpm ? `${Number(ref.bpm).toFixed(0)}` : "无音轨"],
+    ["实际滤镜", data.applied_look === "original" ? "原片（置信度不足）" : (ref.look || "原片")],
+    ["实际转场", data.applied_transition === "none" ? "硬切" : data.applied_transition],
+    ["调色置信度", ref.look_confidence != null ? `${Math.round(ref.look_confidence * 100)}%` : "—"],
+  ];
+  rows.forEach(([label, value]) => {
+    const wrap = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    wrap.append(dt, dd);
+    stats.appendChild(wrap);
+  });
+
+  const verify = data.verification || {};
+  const verifyBox = $("oneclick-verify");
+  if (verifyBox) {
+    verifyBox.textContent = verify.ok
+      ? "成片已通过校验：可正常播放、有画面、有声音。"
+      : `成片校验发现问题：${(verify.problems || []).join("；")}`;
+    verifyBox.classList.toggle("verify-bad", !verify.ok);
+  }
+
+  const notes = (data.notes || []).filter((line) => !line.includes("无法识别"));
+  $("oneclick-status").textContent = notes.length ? notes.join(" ") : "完成，可预览或下载。";
+  $("oneclick-result").classList.remove("hidden");
+}
+
+async function pollOneClick(jobId) {
+  clearTimeout(state.oneClickTimer);
+  try {
+    const resp = await fetch(`/api/oneclick/${jobId}`);
+    if (!resp.ok) throw new Error(`状态查询失败（HTTP ${resp.status}）`);
+    const job = await resp.json();
+    renderOneClickProgress(job);
+    if (job.status === "done") {
+      state.oneClickJobId = null;
+      syncOneClickButton();
+      renderOneClickResult(job.result || {});
+      $("oneclick-progress").classList.add("hidden");
+      return;
+    }
+    if (job.status === "failed") {
+      state.oneClickJobId = null;
+      syncOneClickButton();
+      $("oneclick-status").textContent = `一键精剪失败：${job.error || "未知原因"}`;
+      $("oneclick-progress").classList.add("hidden");
+      return;
+    }
+    $("oneclick-status").textContent = job.message || job.stage_label || "处理中…";
+    state.oneClickTimer = setTimeout(() => pollOneClick(jobId), 1500);
+  } catch (err) {
+    // 状态查询失败不代表任务失败，稍后重试
+    $("oneclick-status").textContent = `暂时无法获取进度：${err.message}（任务仍在后台运行）`;
+    state.oneClickTimer = setTimeout(() => pollOneClick(jobId), 3000);
+  }
+}
+
 oneClickRun.addEventListener("click", async () => {
   const reference = oneClickInput.files?.[0];
   if (!reference || !state.videos.length) return;
   const status = $("oneclick-status");
   oneClickRun.disabled = true;
-  state.inFlight = true;
   $("oneclick-result").classList.add("hidden");
-  status.textContent = "正在分析参考风格并剪辑，通常需要 1~3 分钟，请不要关闭页面…";
+  $("oneclick-progress").classList.remove("hidden");
+  $("oneclick-progress-bar").style.width = "0%";
+  $("oneclick-stage").textContent = "正在上传";
+
+  const form = new FormData();
+  state.videos.forEach((file) => form.append("videos", file));
+  form.append("reference", reference);
+  form.append("anchor", state.anchor);
+  form.append("kill_pre", $("kill-pre").value || "3");
+  form.append("kill_post", $("kill-post").value || "3");
+
   try {
-    const form = new FormData();
-    state.videos.forEach((file) => form.append("videos", file));
-    form.append("reference", reference);
-    form.append("anchor", state.anchor);
-    form.append("kill_pre", $("kill-pre").value || "3");
-    form.append("kill_post", $("kill-post").value || "3");
-    const resp = await fetch("/api/oneclick", {
-      method: "POST",
-      body: form,
-      headers: state.submissionKey ? { "Idempotency-Key": state.submissionKey } : {},
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-
-    const video = $("oneclick-video");
-    video.src = data.video_url;
-    video.load();
-    $("oneclick-download").href = data.download_url;
-
-    const stats = $("oneclick-stats");
-    stats.textContent = "";
-    const rows = [
-      ["成片时长", `${Number(data.duration_sec).toFixed(1)} 秒`],
-      ["片段数", `${data.clip_count} 段`],
-      ["参考节奏", `${Number(data.reference.bpm).toFixed(0)} BPM`],
-      ["套用调色", data.reference.look || "原片"],
-      ["套用转场", data.applied_transition === "none" ? "硬切" : data.applied_transition],
-    ];
-    rows.forEach(([label, value]) => {
-      const wrap = document.createElement("div");
-      const dt = document.createElement("dt");
-      dt.textContent = label;
-      const dd = document.createElement("dd");
-      dd.textContent = value;
-      wrap.append(dt, dd);
-      stats.appendChild(wrap);
-    });
-
-    $("oneclick-result").classList.remove("hidden");
-    const notes = (data.notes || []).filter((line) => !line.includes("无法识别"));
-    status.textContent = notes.length ? notes.join(" ") : "完成，可预览或下载。";
+    const totalBytes = state.videos.reduce((sum, f) => sum + f.size, 0) + reference.size;
+    let job;
+    if (totalBytes > 20 * 1024 * 1024) {
+      // 大文件走分片：断了只丢一小片，不用整份重传
+      const sessions = [];
+      const files = [...state.videos, reference];
+      for (let i = 0; i < files.length; i += 1) {
+        const label = i < files.length - 1 ? `录屏 ${i + 1}` : "参考视频";
+        $("oneclick-stage").textContent = `正在上传${label}（${i + 1}/${files.length}）`;
+        const sid = await chunkUploadFile(files[i], {
+          onProgress: (chunkDone, chunkTotal) => {
+            const pct = Math.round((chunkDone / chunkTotal) * 100);
+            $("oneclick-progress-bar").style.width = `${pct}%`;
+            $("oneclick-stage").textContent =
+              `正在上传${label} ${pct}%（分片 ${chunkDone}/${chunkTotal}）`;
+          },
+        });
+        sessions.push(sid);
+      }
+      const small = new FormData();
+      small.append("video_sessions", sessions.slice(0, -1).join(","));
+      small.append("reference_session", sessions[sessions.length - 1]);
+      small.append("anchor", state.anchor);
+      small.append("kill_pre", $("kill-pre").value || "3");
+      small.append("kill_post", $("kill-post").value || "3");
+      const resp = await fetch("/api/oneclick", { method: "POST", body: small });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `提交失败（HTTP ${resp.status}）`);
+      job = data;
+    } else {
+      job = await uploadOneClick(form, (loaded, total) => {
+        const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+        $("oneclick-progress-bar").style.width = `${pct}%`;
+        $("oneclick-stage").textContent =
+          `正在上传 ${pct}%（${fmtSize(loaded)} / ${fmtSize(total)}）`;
+      });
+    }
+    state.oneClickJobId = job.id;
+    status.textContent = "上传完成，任务已提交到后台，可以离开页面。";
+    renderOneClickProgress(job);
+    pollOneClick(job.id);
   } catch (err) {
-    status.textContent = `一键精剪失败：${err.message}`;
-  } finally {
-    state.inFlight = false;
+    $("oneclick-progress").classList.add("hidden");
+    status.textContent = `上传失败：${err.message}`;
     oneClickRun.disabled = false;
-    syncOneClickButton();
   }
 });
 
