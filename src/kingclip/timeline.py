@@ -116,7 +116,8 @@ def _concat_with_transitions(
         *inputs,
         "-filter_complex", filter_complex,
         "-map", f"[{current}]",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+        # 用 clip.py 的编码器降级链：云端沙箱可能没有 libx264
+        *_timeline_encoder_args(),
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         str(out_path),
     ]
@@ -147,6 +148,18 @@ def _duration(path: Path) -> float:
 def _transition_duration(xfade_name: str) -> float:
     """xfade 的 duration 必须小于两个输入中较短的那个，0.5 秒在短视频里也安全。"""
     return 0.5 if xfade_name else 0.0
+
+
+def _timeline_encoder_args() -> list[str]:
+    """时间轴渲染用的编码器参数，走与 clip.py 相同的降级链。"""
+    from kingclip.clip import _encoder_args
+
+    class _Cfg:
+        preset = "medium"
+        crf = 20
+        max_bitrate = "8M"
+
+    return _encoder_args(_Cfg())
 
 
 def render_timeline(
