@@ -1707,6 +1707,7 @@ function uploadChunkRequest(url, blob, digest, onProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.timeout = 180000;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
     if (digest) xhr.setRequestHeader("X-Chunk-SHA256", digest);
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && onProgress) onProgress(Math.min(blob.size, event.loaded));
@@ -1715,7 +1716,8 @@ function uploadChunkRequest(url, blob, digest, onProgress) {
       let data = {};
       try { data = JSON.parse(xhr.responseText || "{}"); } catch { /* non-JSON response */ }
       if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
-      const error = new Error(data.detail || ("上传暂时失败（" + xhr.status + "），正在重试。"));
+      const error = new Error(data.detail || data.message
+      || ("上传暂时失败（" + xhr.status + "），正在重试。"));
       error.status = xhr.status;
       reject(error);
     });
