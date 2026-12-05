@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from web.api_v1 import build_router
 from web.auth import SESSION_COOKIE, AuthService
 from web.bgm import BgmError, extract_audio
+from web.chunk_upload import CHUNK_SIZE, ChunkUploadError, ChunkUploadManager
 from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
 from web.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
@@ -139,6 +140,9 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     auth = AuthService(db)
     retention = RetentionService(db, work_root=root)
     oneclick_manager = OneClickManager(db, root / 'oneclick')
+    chunk_manager = ChunkUploadManager(
+        root, max_file_bytes=MAX_FILE_MB * 1024 * 1024
+    )
     # 键必须带 user_id 前缀：提交标识由客户端生成，全局不唯一。
     # 不加前缀会让用户 B 用相同 key 拿到用户 A 的任务快照。
     submissions: dict[str, str | None] = {}
@@ -169,6 +173,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     app.state.auth = auth
     app.state.retention = retention
     app.state.oneclick = oneclick_manager
+    app.state.chunk = chunk_manager
 
     app.include_router(build_router(manager, auth))
 
@@ -180,8 +185,10 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     @app.post("/api/oneclick", status_code=202)
     async def one_click(
         request: Request,
-        videos: list[UploadFile] = File(...),
-        reference: UploadFile = File(...),
+        videos: list[UploadFile] = File(default=[]),
+        reference: UploadFile | None = File(None),
+        video_sessions: str = Form(""),
+        reference_session: str = Form(""),
         anchor: str = Form("kills"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
@@ -195,12 +202,19 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
         if user is None:
             raise HTTPException(401, "请先登录后再使用一键精剪")
-        if len(videos) > MAX_VIDEOS:
-            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
         if anchor not in ANCHORS:
             raise HTTPException(400, f"未知的识别方式: {anchor}")
         if kill_pre < 0 or kill_post < 0 or kill_pre + kill_post <= 0:
             raise HTTPException(400, "左右时长必须大于 0")
+
+        # 两种入参：直接 multipart，或先分片上传再传会话 ID
+        session_ids = [s for s in (video_sessions or "").split(",") if s.strip()]
+        if not videos and not session_ids:
+            raise HTTPException(400, "没有上传任何视频")
+        if not reference and not reference_session:
+            raise HTTPException(400, "没有上传参考视频")
+        if len(videos) + len(session_ids) > MAX_VIDEOS:
+            raise HTTPException(400, f"一次最多 {MAX_VIDEOS} 段视频")
 
         key = (idempotency_key or "").strip()
         if len(key) > 128:
@@ -225,9 +239,30 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 await _save_upload(item, batch, VIDEO_SUFFIXES, budget=budget)
                 for item in videos
             ]
-            reference_path = await _save_upload(
-                reference, batch, VIDEO_SUFFIXES, budget=budget
-            )
+            # 分片上传的文件：拷进本任务目录，避免依赖会话目录的清理时机
+            for sid in session_ids:
+                try:
+                    src = chunk_manager.merged_path(session_id=sid, user_id=user.id)
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                target = batch / f"{sid}_{src.name}"
+                shutil.copyfile(src, target)
+                budget[0] += target.stat().st_size
+                video_paths.append(target)
+            if reference is not None:
+                reference_path = await _save_upload(
+                    reference, batch, VIDEO_SUFFIXES, budget=budget
+                )
+            else:
+                try:
+                    src = chunk_manager.merged_path(
+                        session_id=reference_session, user_id=user.id
+                    )
+                except ChunkUploadError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                reference_path = batch / f"ref_{src.name}"
+                shutil.copyfile(src, reference_path)
+                budget[0] += reference_path.stat().st_size
             total_bytes = budget[0]
 
             job = oneclick_manager.submit(
@@ -333,6 +368,70 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             filename=f"kingclip_oneclick_{job_id}.mp4",
             content_disposition_type="attachment",
         )
+
+    # ---------- 分片上传：大文件不再要求用户压缩 ----------
+    @app.post("/api/upload/start")
+    def upload_start(request: Request, body: dict) -> dict:
+        """创建上传会话。客户端据此决定切多少片。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录后再上传")
+        try:
+            session = chunk_manager.start(
+                user_id=user.id,
+                filename=str(body.get("filename") or ""),
+                total_size=int(body.get("total_size") or 0),
+                chunk_size=int(body.get("chunk_size") or 0) or CHUNK_SIZE,
+            )
+        except (ChunkUploadError, ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return session.snapshot()
+
+    @app.post("/api/upload/{session_id}/chunk/{index}")
+    async def upload_chunk(
+        session_id: str, index: int, request: Request
+    ) -> dict:
+        """收一个分片。重复传同一片是幂等的，方便客户端重试。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录后再上传")
+        data = await request.body()
+        if not data:
+            raise HTTPException(400, "分片内容为空")
+        try:
+            return chunk_manager.put_chunk(
+                session_id=session_id, user_id=user.id, index=index, data=data
+            )
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/upload/{session_id}")
+    def upload_status(session_id: str, request: Request) -> dict:
+        """查已收到哪些分片——断线后据此续传。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        try:
+            return chunk_manager.get(session_id, user.id).snapshot()
+        except ChunkUploadError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/api/upload/{session_id}/complete")
+    def upload_complete(session_id: str, request: Request) -> dict:
+        """合并分片并校验总大小。"""
+        user = auth.resolve_session(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        try:
+            path = chunk_manager.complete(session_id=session_id, user_id=user.id)
+        except ChunkUploadError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            "session_id": session_id,
+            "filename": path.name,
+            "size": path.stat().st_size,
+            "ready": True,
+        }
 
     @app.get("/api/health")
     def health() -> dict:

@@ -85,7 +85,7 @@ function addVideos(files) {
   if (hint) {
     if (totalMb > 200) {
       hint.textContent =
-        `已选 ${totalMb.toFixed(0)}MB，线上上传较慢容易中断。建议先用手机或剪辑软件压到 200MB 以内。`;
+        `已选 ${totalMb.toFixed(0)}MB，将自动分片上传，断线可从断点继续，无需压缩。`;
       hint.classList.add("dz-warn-active");
     } else {
       hint.textContent = "线上传输较慢，过大的文件容易中断；可用「一键精剪」先挑出精彩部分。";
@@ -259,9 +259,8 @@ function uploadJob(form, submissionKey) {
     });
     // 网络层失败：区分「文件太大/网络慢」和「真断网」，给出可操作建议
     xhr.addEventListener("error", () => reject(new Error(
-      "上传中断：文件可能在传输途中丢失。"
-      + "建议先把录屏压到 100MB 以内，或换用更稳定的 WiFi 再试。"
-      + "重试不会产生重复任务。",
+      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传，"
+      + "也不会产生重复任务。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.send(form);
@@ -1648,6 +1647,81 @@ $("onboard-login").addEventListener("click", () => {
   loginDialog.showModal();
 });
 
+/* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
+const CHUNK_SIZE = 5 * 1024 * 1024;
+
+async function chunkUploadFile(file, { onProgress, signal } = {}) {
+  /* 1) 建会话 */
+  const startResp = await fetch("/api/upload/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: file.name,
+      total_size: file.size,
+      chunk_size: CHUNK_SIZE,
+    }),
+    signal,
+  });
+  const startData = await startResp.json().catch(() => ({}));
+  if (!startResp.ok) throw new Error(startData.detail || `无法开始上传（HTTP ${startResp.status}）`);
+  const sessionId = startData.session_id;
+  const totalChunks = startData.total_chunks;
+
+  /* 2) 查已收到哪些分片（断线续传的关键） */
+  let received = new Set();
+  try {
+    const statusResp = await fetch(`/api/upload/${sessionId}`, { signal });
+    if (statusResp.ok) {
+      const statusData = await statusResp.json();
+      received = new Set(statusData.received_chunks || []);
+    }
+  } catch (err) { /* 首次上传没有记录，忽略 */ }
+
+  /* 3) 逐片上传。同一片失败会重试，已传过的片直接跳过 */
+  for (let index = 0; index < totalChunks; index += 1) {
+    if (received.has(index)) {
+      if (onProgress) onProgress(index + 1, totalChunks);
+      continue;
+    }
+    const begin = index * CHUNK_SIZE;
+    const end = Math.min(file.size, begin + CHUNK_SIZE);
+    const blob = file.slice(begin, end);
+
+    let attempt = 0;
+    let lastError = null;
+    while (attempt < 3) {
+      attempt += 1;
+      try {
+        const resp = await fetch(`/api/upload/${sessionId}/chunk/${index}`, {
+          method: "POST",
+          body: blob,
+          signal,
+        });
+        if (resp.ok) { lastError = null; break; }
+        const errData = await resp.json().catch(() => ({}));
+        lastError = new Error(errData.detail || `分片 ${index} 上传失败（HTTP ${resp.status}）`);
+        // 4xx 是客户端问题，重试没意义
+        if (resp.status >= 400 && resp.status < 500) throw lastError;
+      } catch (err) {
+        lastError = err;
+        if (signal && signal.aborted) throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
+    }
+    if (lastError) throw lastError;
+    if (onProgress) onProgress(index + 1, totalChunks);
+  }
+
+  /* 4) 合并并校验 */
+  const doneResp = await fetch(`/api/upload/${sessionId}/complete`, {
+    method: "POST",
+    signal,
+  });
+  const doneData = await doneResp.json().catch(() => ({}));
+  if (!doneResp.ok) throw new Error(doneData.detail || "合并分片失败");
+  return sessionId;
+}
+
 /* ---------- 一键精剪：XHR 上传（有真实进度）+ 轮询后台任务 ---------- */
 state.oneClickJobId = null;
 state.oneClickTimer = null;
@@ -1690,8 +1764,7 @@ function uploadOneClick(form, onProgress) {
     });
     // 只有网络层失败才走这里；服务端返回 4xx/5xx 走 load
     xhr.addEventListener("error", () => reject(new Error(
-      "上传中断：文件可能在传输途中丢失。"
-      + "建议先把视频压到 100MB 以内，或换用更稳定的 WiFi 再试。",
+      "上传中断。文件已启用分片传输，重试会从中断的分片继续，不会整份重传。",
     )));
     xhr.addEventListener("abort", () => reject(new Error("上传已取消")));
     xhr.addEventListener("timeout", () => reject(new Error("上传超时，请检查网络后重试")));
@@ -1795,12 +1868,45 @@ oneClickRun.addEventListener("click", async () => {
   form.append("kill_post", $("kill-post").value || "3");
 
   try {
-    const job = await uploadOneClick(form, (loaded, total) => {
-      const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
-      $("oneclick-progress-bar").style.width = `${pct}%`;
-      $("oneclick-stage").textContent =
-        `正在上传 ${pct}%（${fmtSize(loaded)} / ${fmtSize(total)}）`;
-    });
+    const totalBytes = state.videos.reduce((sum, f) => sum + f.size, 0) + reference.size;
+    let job;
+    if (totalBytes > 20 * 1024 * 1024) {
+      // 大文件走分片：断了只丢一小片，不用整份重传
+      const sessions = [];
+      let done = 0;
+      const files = [...state.videos, reference];
+      for (let i = 0; i < files.length; i += 1) {
+        const label = i < files.length - 1 ? `录屏 ${i + 1}` : "参考视频";
+        $("oneclick-stage").textContent = `正在上传${label}（${i + 1}/${files.length}）`;
+        const sid = await chunkUploadFile(files[i], {
+          onProgress: (chunkDone, chunkTotal) => {
+            const pct = Math.round((chunkDone / chunkTotal) * 100);
+            $("oneclick-progress-bar").style.width = `${pct}%`;
+            $("oneclick-stage").textContent =
+              `正在上传${label} ${pct}%（分片 ${chunkDone}/${chunkTotal}）`;
+          },
+        });
+        sessions.push(sid);
+        done += 1;
+      }
+      const small = new FormData();
+      small.append("video_sessions", sessions.slice(0, -1).join(","));
+      small.append("reference_session", sessions[sessions.length - 1]);
+      small.append("anchor", state.anchor);
+      small.append("kill_pre", $("kill-pre").value || "3");
+      small.append("kill_post", $("kill-post").value || "3");
+      const resp = await fetch("/api/oneclick", { method: "POST", body: small });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `提交失败（HTTP ${resp.status}）`);
+      job = data;
+    } else {
+      job = await uploadOneClick(form, (loaded, total) => {
+        const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+        $("oneclick-progress-bar").style.width = `${pct}%`;
+        $("oneclick-stage").textContent =
+          `正在上传 ${pct}%（${fmtSize(loaded)} / ${fmtSize(total)}）`;
+      });
+    }
     state.oneClickJobId = job.id;
     status.textContent = "上传完成，任务已提交到后台，可以离开页面。";
     renderOneClickProgress(job);
