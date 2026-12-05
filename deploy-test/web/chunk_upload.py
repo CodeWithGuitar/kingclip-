@@ -39,7 +39,10 @@ SESSION_TTL_SEC = 6 * 3600
 # 单文件上限（字节）。与 app.py 的 MAX_FILE_MB 保持一致。
 DEFAULT_MAX_FILE_BYTES = 2048 * 1024 * 1024
 
-ALLOWED_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v", ".webm"}
+ALLOWED_SUFFIXES = {
+    ".mp4", ".mov", ".mkv", ".avi", ".flv", ".m4v", ".webm",
+    ".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus",
+}
 
 
 class ChunkUploadError(RuntimeError):
