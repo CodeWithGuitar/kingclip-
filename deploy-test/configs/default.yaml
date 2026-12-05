@@ -1,0 +1,64 @@
+# KingClip 流水线默认配置
+# 所有阈值均可在命令行用 --config 覆盖；不要改代码来适配机型，改配置。
+
+fps: 2.0                      # 抽帧率。1 FPS 可能漏掉约 2 秒的播报，故默认 2
+max_frames: 0                 # 0 = 不限；调试用，限制处理帧数
+save_screenshot: true         # 是否保存事件截图
+screenshot_mode: roi          # roi | frame
+
+video:
+  scale_width: 0              # 0 = 保持原始分辨率；>0 则等比缩放到该宽度后再裁 ROI
+  max_duration_sec: 0         # 0 = 不限
+
+ocr:
+  limit_side_len: 320         # 关键性能参数：默认 736 会让小 ROI 被放大，慢 13 倍
+  limit_type: max
+  use_cls: false              # 播报条为水平文字，方向分类可关闭，省 ~10ms
+  intra_op_num_threads: 0     # 0 = 由 onnxruntime 决定
+  min_confidence: 0.45        # 低于此值的识别结果直接丢弃
+
+gate:
+  # ⚠️ 默认关闭。真实游戏的 ROI 背景是「活的游戏画面」，局部对比度很高，
+  #    这个门控几乎会放行全部帧，起不到过滤作用；阈值又必须按真实样本校准，
+  #    盲目开启只会造成漏检。V0.1 以正确性优先：全帧 OCR（约 50ms/帧）。
+  enabled: false
+  min_text_ratio: 0.002       # 仅在 enabled=true 时生效
+  blur_kernel: 5
+
+dedupe:
+  merge_window_sec: 2.5       # 同类型事件在该窗口内合并（播报常驻约 2 秒）
+  cascade_window_sec: 8.0     # 连杀级联抑制窗口
+  suppress_lower_tiers: true  # 8 秒内出现更高阶连杀时，丢弃低阶事件
+
+# 片段裁剪（V0.2）。播报出现在击杀之后，所以前摇要比后摇长。
+clip:
+  default_pre: 3.0            # 默认可靠候选窗：向前 3 秒
+  default_post: 3.0           # 默认可靠候选窗：向后 3 秒
+  per_event_pre:              # 按事件类型覆盖前摇
+    first_blood: 3.0
+    team_wipe: 3.0
+  per_event_post:
+    team_wipe: 3.0
+  broadcast_lag_sec: 1.5      # 播报晚于击杀出现，剪辑锚点向前校正
+  merge_overlap: true         # 连续事件的候选窗口合并为同一场战斗
+  merge_gap_sec: 2.0          # 允许候选窗口之间最多 2 秒间隔仍归为同一场战斗
+  max_total_sec: 0            # 0 = 不限；设上限后按时间顺序累加，超出即停
+  min_segment_sec: 1.0        # 短于此的片段直接丢弃
+  crf: 23                     # 23 已经明显小于 20 的体积；再低会糊
+  preset: veryfast
+  audio_bitrate: 128k
+  max_bitrate: 8M             # 码率上限：1080p60 游戏画面只靠 CRF 会到 15~20Mbps，无法分享
+  subtitle:                   # 片段字幕（默认关闭：不要往画面上盖字，观众不想看）
+    enabled: false
+    # ⚠️ 微软雅黑仅本机预览可用，不可随产品分发（微软商业授权）。
+    #    正式出片请换思源黑体 / Noto Sans SC（SIL OFL 1.1），见 docs/LICENSES.md。
+    font_name: Microsoft YaHei
+    font_size_ratio: 0.05     # 字号 = 画面高度 × 该比例
+    outline: 2.5              # 描边宽度，保证亮背景下也看得清
+    margin_v_ratio: 0.18      # 距底部 = 画面高度 × 该比例（避开底部技能按钮）
+    start: 0.25               # 片段开始后多久出现
+    duration: 2.0             # 持续多久
+
+keywords_file: configs/keywords.yaml
+roi_profile: default_16x9
+roi_file: configs/roi/profiles.yaml

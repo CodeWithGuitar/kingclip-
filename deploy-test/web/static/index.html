@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KingClip 测试版 · 上传修复验证</title>
+<link rel="stylesheet" href="/style.css?v=chunk-20" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">K</span>
+    <div>
+      <h1>KingClip</h1>
+      <p>上传横屏录屏，自动剪出高光片段</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <div class="badge" style="background:#7a3b1d;color:#ffd9b8;border:1px solid #a85a2a">测试版 · PR#2 上传修复</div>
+    <button class="ghost login-trigger" id="login-open" type="button">登录 / 注册</button>
+  </div>
+</header>
+
+<main>
+  <!-- 未登录引导：三层卡片，登录后才进入工作台 -->
+  <section class="onboarding hidden" id="onboarding" aria-label="产品介绍">
+    <div class="onboard-progress" role="tablist" aria-label="介绍层级">
+      <button type="button" class="onboard-dot active" data-step="0" role="tab" aria-selected="true" aria-label="第一层：产品定位"></button>
+      <button type="button" class="onboard-dot" data-step="1" role="tab" aria-selected="false" aria-label="第二层：一键剪辑"></button>
+      <button type="button" class="onboard-dot" data-step="2" role="tab" aria-selected="false" aria-label="第三层：一键精剪"></button>
+    </div>
+
+    <!-- 第一层：标语 + 核心定位 -->
+    <article class="onboard-card" data-card="0">
+      <span class="onboard-kicker">王者荣耀 · 录屏自动精剪</span>
+      <h2 class="onboard-slogan">把 40 分钟的录屏<br />变成一条能直接发的高光</h2>
+      <p class="onboard-lead">
+        不用再拖进度条找那几秒。系统自动认出你的击杀瞬间，剪成带背景音乐的短视频。
+      </p>
+      <ul class="onboard-points">
+        <li><b>自动找高光</b><span>读击杀计数或播报文字，击杀发生的那一刻被精确记录</span></li>
+        <li><b>按节奏卡点</b><span>参考视频的鼓点决定切点，剪出来有节奏感</span></li>
+        <li><b>本机完成</b><span>识别和剪辑都在你的电脑跑，录屏不上传服务器</span></li>
+      </ul>
+      <div class="onboard-foot">
+        <span class="onboard-hint">1 / 3</span>
+        <button type="button" class="primary onboard-next" data-next="1">下一步</button>
+      </div>
+    </article>
+
+    <!-- 第二层：交流互动 + 一键剪辑 + 精剪 -->
+    <article class="onboard-card hidden" data-card="1">
+      <span class="onboard-kicker">第二层 · 交流互动与一键剪辑</span>
+      <h2 class="onboard-slogan">放进去就出片<br />出来还能自己改</h2>
+      <p class="onboard-lead">
+        全程只需要做三个决定，剩下的交给系统。每一一步都有实时反馈，不用猜它在想什么。
+      </p>
+      <ul class="onboard-points">
+        <li><b>三个决定就能开始</b><span>选录屏、选怎么找击杀、挑背景音乐，点一下开始</span></li>
+        <li><b>进度全程可见</b><span>排队、识别、裁剪、拼接、混音，每一步都看得到</span></li>
+        <li><b>出片后进精剪</b><span>51 种滤镜、59 种转场，裁切、分割、排序、变速都能自己调</span></li>
+      </ul>
+      <div class="onboard-foot">
+        <button type="button" class="ghost onboard-prev" data-prev="0">上一步</button>
+        <span class="onboard-hint">2 / 3</span>
+        <button type="button" class="primary onboard-next" data-next="2">下一步</button>
+      </div>
+    </article>
+
+    <!-- 第三层：一键精剪 + 登录引导 -->
+    <article class="onboard-card hidden" data-card="2">
+      <span class="onboard-kicker">第三层 · 一键精剪</span>
+      <h2 class="onboard-slogan">给一段参考视频<br />它照着那个风格剪</h2>
+      <p class="onboard-lead">
+        丢进一段你喜欢的参考视频，系统识别其中的特效、转场、音乐节奏与卡点，
+        然后用同样的风格自动剪辑你的原始素材。
+      </p>
+      <ul class="onboard-points">
+        <li><b>识别风格</b><span>切点位置、转场类型、整体调色、BPM 与卡点率</span></li>
+        <li><b>自动套用</b><span>识别结果一键套到你的片段上，导出时真实写入成片</span></li>
+        <li><b>能力边界</b><span>粒子、光效、贴纸这类素材特效无法模仿，其余都能学</span></li>
+      </ul>
+      <div class="onboard-foot onboard-foot-final">
+        <button type="button" class="ghost onboard-prev" data-prev="1">上一步</button>
+        <button type="button" class="primary onboard-login" id="onboard-login">登录后开始使用</button>
+      </div>
+      <p class="onboard-note">还没有账号？点登录后可直接注册，用用户名和密码即可。</p>
+    </article>
+  </section>
+
+  <div id="auto-view" class="workspace-view hidden">
+  <div class="studio-head">
+    <button class="ghost studio-back" id="studio-home" type="button">‹ 返回首页</button>
+    <span class="studio-title">自动剪辑</span>
+  </div>
+  <!-- 第一步：上传视频 -->
+  <section class="card" id="step-upload">
+    <div class="card-head">
+      <h2><span class="num">1</span> 选择录屏</h2>
+      <span class="hint">支持多段，最多 8 段；需为横屏</span>
+    </div>
+
+    <label class="dropzone" id="dropzone" for="video-input">
+      <input type="file" id="video-input" accept="video/*" multiple hidden />
+      <div class="dz-icon">＋</div>
+      <p class="dz-main">点击选择录屏<span class="drop-hint">，或把视频拖到这里</span></p>
+      <p class="dz-sub">mp4 / mov / mkv · 支持大文件分片上传，断线可续</p>
+      <p class="dz-sub dz-warn" id="upload-size-hint">大文件自动切块传输，中断后重试会从断点继续，无需手动压缩。</p>
+    </label>
+    <ul class="filelist" id="video-list"></ul>
+  </section>
+
+  <!-- 第二步：识别方式 -->
+  <section class="card" id="step-anchor">
+    <div class="card-head">
+      <h2><span class="num">2</span> 怎么找击杀</h2>
+      <span class="hint">两种方式都适用于个人横屏录屏，请按画面中清晰可读的信息选择</span>
+    </div>
+
+    <div class="options">
+      <label class="option">
+        <input type="radio" name="anchor-mode" value="kills" checked />
+        <div>
+          <strong>个人击杀计数</strong>
+          <span>读取右上角小剑旁的个人击杀数，每次增长都会记录一个候选时刻</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="anchor-mode" value="broadcast" />
+        <div>
+          <strong>击杀播报文字</strong>
+          <span>读取画面中可见的「二连击破」「团灭」等击杀播报</span>
+        </div>
+      </label>
+    </div>
+
+    <div class="span-row" id="span-row">
+      <span class="span-label">每个击杀截取</span>
+      <label>前 <input type="number" id="kill-pre" value="3" min="0" max="15" step="0.5" /> 秒</label>
+      <label>后 <input type="number" id="kill-post" value="3" min="0" max="15" step="0.5" /> 秒</label>
+      <span class="muted small">击杀计数模式按锚点前后截取；播报模式使用事件窗口</span>
+    </div>
+  </section>
+
+  <!-- 一键精剪：参考视频决定风格，素材决定内容 -->
+  <section class="card oneclick-card" id="step-oneclick">
+    <div class="card-head">
+      <h2><span class="num">★</span> 一键精剪</h2>
+      <span class="hint">给一段参考视频，照着它的风格剪</span>
+    </div>
+    <p class="oneclick-lead">
+      系统会识别参考视频里的<strong>节奏、调色与转场</strong>，
+      然后用同样的风格自动剪辑你上面选的录屏，并混入参考视频的音乐。
+    </p>
+    <div class="sub-upload active">
+      <input type="file" id="oneclick-reference" accept="video/*,.mp4,.mov,.mkv" hidden />
+      <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
+      <span class="picked" id="oneclick-reference-name">未选择</span>
+    </div>
+    <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
+    <div class="oneclick-progress hidden" id="oneclick-progress">
+      <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
+      <span class="oneclick-stage" id="oneclick-stage">准备中</span>
+    </div>
+    <p class="muted small" id="oneclick-status">
+      需要先在上面选好录屏。粒子、光效、贴纸这类素材特效无法模仿。
+    </p>
+    <div class="oneclick-result hidden" id="oneclick-result">
+      <video id="oneclick-video" playsinline controls preload="metadata"></video>
+      <dl class="refstyle-stats" id="oneclick-stats"></dl>
+      <p class="oneclick-verify" id="oneclick-verify"></p>
+      <a id="oneclick-download" class="primary" download>下载成片</a>
+    </div>
+  </section>
+
+  <!-- 第三步：背景音乐 -->
+  <section class="card" id="step-bgm">
+    <div class="card-head">
+      <h2><span class="num">3</span> 背景音乐</h2>
+      <span class="hint">不内置任何音乐素材，避免版权问题</span>
+    </div>
+
+    <div class="options">
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="none" checked />
+        <div>
+          <strong>不加音乐</strong>
+          <span>只保留游戏原声</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="audio" />
+        <div>
+          <strong>上传音乐文件</strong>
+          <span>mp3 / m4a / wav 等</span>
+        </div>
+      </label>
+      <label class="option">
+        <input type="radio" name="bgm-mode" value="video" />
+        <div>
+          <strong>从参考视频提取</strong>
+          <span>上传一段带音乐的视频，自动抽音轨</span>
+        </div>
+      </label>
+    </div>
+
+    <div class="sub-upload" id="bgm-audio-box">
+      <input type="file" id="bgm-audio" accept="audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg" hidden />
+      <button class="ghost" type="button" data-target="bgm-audio">选择音乐文件</button>
+      <span class="picked" id="bgm-audio-name">未选择</span>
+    </div>
+
+    <div class="sub-upload" id="bgm-video-box">
+      <input type="file" id="bgm-video" accept="video/*" hidden />
+      <button class="ghost" type="button" data-target="bgm-video">选择参考视频</button>
+      <div class="bgm-video-card hidden" id="bgm-video-card">
+        <video id="bgm-video-preview" muted playsinline controls preload="metadata"></video>
+        <div class="bgm-video-details">
+          <strong>已选择参考视频</strong>
+          <span class="picked" id="bgm-video-name">未选择</span>
+          <span class="bgm-video-note" id="bgm-video-note">仅在开始剪辑时上传并提取音轨</span>
+          <button class="ghost" id="bgm-video-remove" type="button">移除参考视频</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 操作 -->
+  <div class="actions">
+    <button id="start-btn" class="primary" disabled>开始剪辑</button>
+    <div class="upload-progress hidden" id="upload-progress-wrap">
+      <progress id="upload-progress" max="100" value="0" aria-label="上传进度"></progress>
+      <span id="upload-progress-label"></span>
+    </div>
+    <span class="status" id="status-text"></span>
+  </div>
+
+  <!-- 进度 -->
+  <section class="card hidden" id="step-progress">
+    <div class="card-head">
+      <h2><span class="num">4</span> 处理进度</h2>
+      <span class="stage" id="stage-label">排队中</span>
+    </div>
+    <div class="progress"><div class="bar" id="progress-bar"></div></div>
+    <p class="muted" id="progress-msg"></p>
+    <button id="poll-retry" class="ghost hidden" type="button">重新连接任务</button>
+    <ul class="cliplist" id="clip-list"></ul>
+  </section>
+
+  <!-- 结果 -->
+  <section class="card hidden" id="step-result">
+    <div class="card-head">
+      <h2><span class="num">5</span> 成片预览</h2>
+      <span class="hint" id="result-meta"></span>
+    </div>
+    <video id="result-video" class="result-video" controls playsinline preload="metadata"></video>
+    <p class="muted small" id="playback-status" role="status" aria-live="polite"></p>
+    <div class="result-actions">
+      <a id="download-link" class="primary" download>导出视频</a>
+      <a id="open-link" class="ghost" target="_blank" rel="noopener">新窗口打开</a>
+    </div>
+    <div class="result-fine-edit hidden" id="result-fine-edit">
+      <p>粗剪结果已就绪。你可以先预览，再按需要进入精剪。</p>
+      <button class="primary" id="open-fine-editor" type="button">进入精剪</button>
+      <span class="muted small">精剪操作暂存于当前页面；保存与重新渲染待 Workbuddy 后端接入。</span>
+    </div>
+    <p class="muted small">成片保存在本地 <code>web_runs/jobs/</code> 下，关闭页面不会丢。</p>
+  </section>
+
+  <section class="card hidden" id="step-error">
+    <div class="card-head"><h2>出错了</h2></div>
+    <p class="error" id="error-text"></p>
+    <p class="muted small" id="error-hint"></p>
+  </section>
+
+  <!-- 历史任务：刷新或重开页面后，之前的成片仍能找回 -->
+  <section class="card" id="step-history">
+    <div class="card-head">
+      <h2>最近任务</h2>
+      <span class="hint" id="history-hint">加载中…</span>
+    </div>
+    <ul class="history-list" id="history-list"></ul>
+    <p class="empty-state hidden" id="history-empty">
+      还没有记录。完成一次自动剪辑后，任务会保存在这里，刷新或重开页面都不会丢。
+    </p>
+    <p class="muted small">任务与成片保存在本机，保留 15 天，到期后由后台自动清理。</p>
+  </section>
+  </div>
+
+  <section class="workspace-view hidden fine-editor" id="editor-view" aria-labelledby="editor-title">
+    <header class="fine-editor-head">
+      <button class="fine-back" id="editor-back" type="button">‹ 返回粗剪结果</button>
+      <div><h2 id="editor-title">精剪</h2><span class="fine-source" id="editor-source">本次粗剪结果 · 未保存</span></div>
+      <button class="fine-done" id="editor-done" type="button">返回</button>
+    </header>
+    <nav class="fine-view-tabs" aria-label="精剪工作区">
+      <button id="editor-tab-original" type="button" class="selected" aria-pressed="true">原片编辑</button>
+      <button id="editor-tab-roughcut" type="button" aria-pressed="false">本次粗剪成片</button>
+    </nav>
+    <div id="original-editor-view">
+    <section class="fine-source-dock" aria-label="原始素材与粗剪成片">
+      <label class="fine-source-select-label" for="editor-source-select">原始素材</label>
+      <div class="fine-source-select-row">
+        <select id="editor-source-select" aria-label="选择原始素材"></select>
+        <button class="fine-add-source" id="add-source-clip" type="button">加入原片</button>
+      </div>
+      <p>下方时间轴直接对应原始素材，可把粗剪片段向前后扩展，或加入其他原片片段。</p>
+    </section>
+    <div class="fine-preview">
+      <video id="editor-video" playsinline controls preload="metadata"></video>
+      <span class="look-overlay" id="look-overlay"></span>
+      <span class="fine-preview-label" id="editor-preview-label">原始素材预览</span>
+      <span class="fine-preview-error hidden" id="editor-preview-error"></span>
+    </div>
+    <div class="fine-timebar">
+      <button class="fine-play" id="editor-play-toggle" type="button" aria-label="播放或暂停">▶</button>
+      <input id="editor-playhead" type="range" min="0" max="1" step="0.1" value="0" aria-label="精剪播放头" />
+      <span id="editor-time-label">00:00.0</span>
+    </div>
+    <section class="fine-timeline" aria-label="以原始素材为基准的精剪时间轴">
+      <div class="fine-timeline-head">
+        <strong>时间轴</strong>
+        <span id="fine-clip-count">0 个片段</span>
+      </div>
+      <div class="fine-trim-control" id="fine-trim-control">
+        <div class="fine-trim-head">
+          <strong id="trim-clip-name">选择一个片段</strong>
+          <span>原片范围 · 拖动把手裁切</span>
+        </div>
+        <div class="fine-trim-times"><span id="trim-in-time">入点 00:00.0</span><span id="trim-out-time">出点 00:00.0</span></div>
+        <div class="fine-trim-track" id="trim-track" aria-label="拖动把手设置裁切范围">
+          <div class="fine-trim-selection" id="trim-selection"></div>
+          <div class="fine-trim-playhead" id="trim-playhead-marker"></div>
+          <button class="fine-trim-handle" id="trim-in-handle" type="button" role="slider" aria-label="裁切入点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
+          <button class="fine-trim-handle" id="trim-out-handle" type="button" role="slider" aria-label="裁切出点" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></button>
+        </div>
+        <div class="fine-trim-scale"><span>原片起点</span><span id="trim-source-duration">00:00.0</span></div>
+      </div>
+      <div class="fine-ruler" aria-hidden="true"><span>00:00</span><span>片段顺序即成片顺序</span><span id="fine-total-time">00:00</span></div>
+      <div class="fine-track" id="fine-track"></div>
+      <div class="fine-empty hidden" id="fine-empty">
+        <strong>当前草稿没有片段</strong>
+        <span>以下仅为 prototype sample 操作示意，不属于本次生成结果。</span>
+        <div class="fine-sample-segment" aria-label="Prototype sample，非本次生成">Prototype sample · 非本次结果</div>
+      </div>
+    </section>
+    <section class="fine-tool-panel">
+      <div class="fine-tool-heading"><strong id="fine-tool-title">裁切</strong><span>仅存页面草稿 · 不重绘成片</span></div>
+      <div class="fine-tool-content" id="fine-tool-content">
+        <div class="fine-tool-pane" data-pane="trim">
+          <p>也可以拖动时间轴两侧把手；下方滑块用于精细调整。</p>
+          <label>入点 <output id="trim-in-label">0.0 秒</output><input id="trim-in" type="range" min="0" max="1" step="0.1" value="0" /></label>
+          <label>出点 <output id="trim-out-label">1.0 秒</output><input id="trim-out" type="range" min="0" max="1" step="0.1" value="1" /></label>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="split">
+          <div class="split-summary" id="split-summary">
+            <div><span>当前片段</span><strong id="split-target">未选择</strong></div>
+            <div><span>分割位置</span><strong id="split-position">—</strong></div>
+          </div>
+          <p>先把播放头拖到要切的位置，再点下面的按钮。分割后原片段一分为二，两段都会保留在时间轴上。</p>
+          <button class="fine-tool-action" id="split-current" type="button">在播放头分割</button>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="order">
+          <div class="fine-order-actions">
+            <button class="fine-tool-action" id="clip-left" type="button">← 前移</button>
+            <button class="fine-tool-action" id="clip-right" type="button">后移 →</button>
+            <button class="fine-delete" id="clip-delete" type="button">删除片段</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="speed">
+          <div class="fine-choice-row" role="group" aria-label="片段速度">
+            <button type="button" data-fine-speed="0.5">0.5×</button><button type="button" data-fine-speed="1" class="selected">1×</button><button type="button" data-fine-speed="1.5">1.5×</button><button type="button" data-fine-speed="2">2×</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="refstyle">
+          <p class="look-note">
+            放一段你喜欢的参考视频，系统分析它的节奏、转场和调色，
+            然后一键套到当前草稿。粒子、光效、贴纸这类素材特效识别不了。
+          </p>
+          <div class="refstyle-upload">
+            <input id="refstyle-input" type="file" accept="video/*,.mp4,.mov,.mkv,.avi,.flv,.m4v" hidden />
+            <button class="fine-tool-action" id="refstyle-pick" type="button">选择参考视频</button>
+            <span class="picked" id="refstyle-name">未选择</span>
+          </div>
+          <button class="fine-tool-action" id="refstyle-run" type="button" disabled>开始分析</button>
+          <p class="look-note" id="refstyle-status">分析约需 5~20 秒，取决于参考视频时长。</p>
+          <div class="refstyle-result hidden" id="refstyle-result">
+            <dl class="refstyle-stats" id="refstyle-stats"></dl>
+            <div class="refstyle-suggest" id="refstyle-suggest"></div>
+            <button class="primary" id="refstyle-apply" type="button">套用到当前草稿</button>
+          </div>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="filter">
+          <div class="look-toolbar">
+            <div class="look-tabs" role="tablist" aria-label="滤镜分组" id="look-tabs"></div>
+            <label class="look-strength">
+              强度
+              <input id="look-strength" type="range" min="0" max="100" step="5" value="100" />
+              <output id="look-strength-label">100%</output>
+            </label>
+          </div>
+          <div class="look-grid" id="look-grid" role="listbox" aria-label="滤镜列表"></div>
+          <p class="look-note" id="look-note">滤镜会真实写入导出的成片；预览为近似效果。</p>
+        </div>
+        <div class="fine-tool-pane hidden" data-pane="transition">
+          <p class="look-note">转场作用于两个相邻片段之间，时长由转场决定。</p>
+          <div class="look-grid look-grid-transition" id="transition-grid" role="listbox" aria-label="转场列表"></div>
+        </div>
+      </div>
+      <div class="fine-save-row">
+        <button class="fine-save" id="editor-save-draft" type="button">保存草稿</button>
+        <button class="fine-export" id="editor-export" type="button">导出成片</button>
+      </div>
+      <p class="fine-status" id="editor-status" role="status" aria-live="polite">编辑操作尚未保存。</p>
+      <div class="fine-export-result hidden" id="editor-export-result">
+        <video id="editor-export-preview" class="hidden" playsinline controls preload="metadata"></video>
+        <a id="editor-export-download" class="fine-export hidden" download>下载渲染成片</a>
+      </div>
+    </section>
+    <nav class="fine-toolbar" aria-label="精剪工具">
+      <button type="button" data-fine-tool="trim" class="active"><span>↔</span>裁切</button>
+      <button type="button" data-fine-tool="split"><span>✂</span>分割</button>
+      <button type="button" data-fine-tool="order"><span>⇄</span>排序</button>
+      <button type="button" data-fine-tool="speed"><span>1×</span>速度</button>
+      <button type="button" data-fine-tool="filter"><span>◐</span>滤镜</button>
+      <button type="button" data-fine-tool="transition"><span>◫</span>转场</button>
+      <button type="button" data-fine-tool="refstyle"><span>★</span>参考风格</button>
+    </nav>
+    </div>
+    <section class="roughcut-output-view hidden" id="roughcut-output-view" aria-label="本次粗剪成片">
+      <div class="roughcut-output-heading">
+        <div><strong>本次自动粗剪成片</strong><span id="roughcut-output-meta">原片 · 0 个片段</span></div>
+        <span class="roughcut-badge">只读结果</span>
+      </div>
+      <div class="fine-preview">
+        <video id="roughcut-video" playsinline controls preload="metadata"></video>
+        <span class="fine-preview-label">自动粗剪原始成片</span>
+        <span class="fine-preview-error hidden" id="roughcut-preview-error"></span>
+      </div>
+      <p class="roughcut-output-note">这是自动粗剪生成的原始结果，不会随原片编辑中的草稿改动。可点选下方片段跳到成片对应位置。</p>
+      <section class="roughcut-clip-panel" aria-label="粗剪片段清单">
+        <strong>本次入选片段</strong>
+        <div id="roughcut-clip-list"></div>
+      </section>
+    </section>
+  </section>
+</main>
+
+<footer>
+  <span>KingClip 自动粗剪在本地运行；账号与项目库待后端接入，精剪改动暂存在当前页面。</span>
+</footer>
+
+<dialog id="login-dialog" class="login-dialog">
+  <form id="auth-form" method="dialog" novalidate>
+    <div class="dialog-head">
+      <div><span class="demo-tag" id="auth-badge">账号</span><h2 id="auth-title">登录 KingClip</h2></div>
+      <button class="icon-button" type="submit" aria-label="关闭">×</button>
+    </div>
+
+    <div class="auth-tabs" role="tablist" aria-label="登录或注册">
+      <button type="button" id="auth-tab-login" class="active" role="tab" aria-selected="true">登录</button>
+      <button type="button" id="auth-tab-register" role="tab" aria-selected="false">注册</button>
+    </div>
+
+    <label class="auth-field">
+      <span>用户名</span>
+      <input id="auth-username" type="text" autocomplete="username" placeholder="3~40 个字符" minlength="3" maxlength="40" required />
+    </label>
+    <label class="auth-field">
+      <span>密码</span>
+      <input id="auth-password" type="password" autocomplete="current-password" placeholder="至少 8 位" minlength="8" maxlength="200" required />
+    </label>
+    <label class="auth-field hidden" id="auth-displayname-field">
+      <span>昵称（可选）</span>
+      <input id="auth-displayname" type="text" autocomplete="nickname" placeholder="不填就用用户名" maxlength="60" />
+    </label>
+
+    <p class="auth-error hidden" id="auth-error" role="alert"></p>
+    <button class="primary auth-submit" id="auth-submit" type="submit">登录</button>
+
+    <div class="auth-divider"><span>或</span></div>
+    <button class="oauth-option" type="button" data-oauth-provider="wechat">
+      <span class="oauth-icon wechat">微</span>
+      <span><strong>微信登录</strong><small id="oauth-wechat-note">检查中…</small></span>
+      <b>›</b>
+    </button>
+    <button class="oauth-option" type="button" data-oauth-provider="qq">
+      <span class="oauth-icon qq">Q</span>
+      <span><strong>QQ 登录</strong><small id="oauth-qq-note">检查中…</small></span>
+      <b>›</b>
+    </button>
+    <p class="dialog-status" id="login-status" role="status" aria-live="polite">未登录</p>
+    <button class="ghost dialog-close" type="button" id="auth-later">稍后再说</button>
+  </form>
+</dialog>
+
+<dialog id="account-dialog" class="login-dialog">
+  <form method="dialog">
+    <div class="dialog-head">
+      <div><span class="demo-tag">已登录</span><h2 id="account-name">账号</h2></div>
+      <button class="icon-button" type="submit" aria-label="关闭">×</button>
+    </div>
+    <dl class="account-info">
+      <div><dt>用户名</dt><dd id="account-username">—</dd></div>
+      <div><dt>登录方式</dt><dd id="account-provider">—</dd></div>
+      <div><dt>会员到期</dt><dd id="account-expiry">未开通</dd></div>
+    </dl>
+    <p class="muted small">会员与付费功能尚未接入，当前仅提供账号本身。</p>
+    <button class="ghost dialog-close" id="account-logout" type="button">退出登录</button>
+  </form>
+</dialog>
+<div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
+<script src="/app.js?v=chunk-20"></script>
+</body>
+</html>
