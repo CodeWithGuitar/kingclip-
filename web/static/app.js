@@ -1650,32 +1650,59 @@ $("onboard-login").addEventListener("click", () => {
 /* ---------- 分片上传：大文件自动切块，断线可续 ---------- */
 const CHUNK_SIZE = 5 * 1024 * 1024;
 
-async function chunkUploadFile(file, { onProgress, signal } = {}) {
-  /* 1) 建会话 */
-  const startResp = await fetch("/api/upload/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      filename: file.name,
-      total_size: file.size,
-      chunk_size: CHUNK_SIZE,
-    }),
-    signal,
-  });
-  const startData = await startResp.json().catch(() => ({}));
-  if (!startResp.ok) throw new Error(startData.detail || `无法开始上传（HTTP ${startResp.status}）`);
-  const sessionId = startData.session_id;
-  const totalChunks = startData.total_chunks;
+function uploadSessionStorageKey(file) {
+  // 同一文件重新选择时找回会话；文件名、大小或修改时间变化都会使用新会话。
+  return `kingclip.upload.v1:${encodeURIComponent(file.name)}:${file.size}:${file.lastModified}`;
+}
 
-  /* 2) 查已收到哪些分片（断线续传的关键） */
-  let received = new Set();
-  try {
-    const statusResp = await fetch(`/api/upload/${sessionId}`, { signal });
+async function chunkUploadFile(file, { onProgress, signal } = {}) {
+  const storageKey = uploadSessionStorageKey(file);
+  let sessionId = "";
+  let statusData = null;
+
+  /* 1) 优先恢复上次会话，避免每次重试都从零开始 */
+  const savedSessionId = localStorage.getItem(storageKey);
+  if (savedSessionId) {
+    const statusResp = await fetch(`/api/upload/${savedSessionId}`, { signal });
     if (statusResp.ok) {
-      const statusData = await statusResp.json();
-      received = new Set(statusData.received_chunks || []);
+      const candidate = await statusResp.json();
+      if (candidate.filename === file.name && candidate.total_size === file.size) {
+        sessionId = savedSessionId;
+        statusData = candidate;
+      } else {
+        localStorage.removeItem(storageKey);
+      }
+    } else if (statusResp.status === 404 || statusResp.status === 410) {
+      localStorage.removeItem(storageKey);
+    } else {
+      const errData = await statusResp.json().catch(() => ({}));
+      throw new Error(errData.detail || `恢复上传状态失败（HTTP ${statusResp.status}）`);
     }
-  } catch (err) { /* 首次上传没有记录，忽略 */ }
+  }
+
+  /* 2) 没有可恢复会话时才新建 */
+  if (!sessionId) {
+    const startResp = await fetch("/api/upload/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: file.name,
+        total_size: file.size,
+        chunk_size: CHUNK_SIZE,
+      }),
+      signal,
+    });
+    const startData = await startResp.json().catch(() => ({}));
+    if (!startResp.ok) throw new Error(startData.detail || `无法开始上传（HTTP ${startResp.status}）`);
+    sessionId = startData.session_id;
+    statusData = startData;
+    localStorage.setItem(storageKey, sessionId);
+  }
+
+  const totalChunks = statusData.total_chunks;
+
+  /* 3) 以服务器记录为准跳过已收到的分片 */
+  let received = new Set(statusData.received_chunks || []);
 
   /* 3) 逐片上传。同一片失败会重试，已传过的片直接跳过 */
   for (let index = 0; index < totalChunks; index += 1) {

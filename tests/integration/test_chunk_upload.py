@@ -43,6 +43,11 @@ def test_chunk_roundtrip(tmp_path):
     merged = mgr.complete(session_id=session.id, user_id="u1")
     assert merged.read_bytes() == payload
 
+    # 模拟第一次 complete 已成功、但客户端没有收到响应而重试。
+    merged_again = mgr.complete(session_id=session.id, user_id="u1")
+    assert merged_again == merged
+    assert merged_again.read_bytes() == payload
+
 
 def test_resume_skips_received_chunks(tmp_path):
     """断线后能查到已收到的分片，只传缺的那些。"""
