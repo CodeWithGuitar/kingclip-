@@ -1996,6 +1996,7 @@ oneClickRun.addEventListener("click", async () => {
   form.append("kill_pre", $("kill-pre").value || "3");
   form.append("kill_post", $("kill-post").value || "3");
 
+  let uploadPhase = true;
   try {
     let job;
     const totalBytes = state.videos.reduce((sum, file) => sum + file.size, 0) + reference.size;
@@ -2017,6 +2018,10 @@ oneClickRun.addEventListener("click", async () => {
       sessions.push(sessionId);
       completedBytes += file.size;
     }
+    // 所有素材已完整上传；100% 代表上传结束，后续进入后台识别阶段。
+    $("oneclick-progress-bar").style.width = "100%";
+    $("oneclick-stage").textContent = "上传完成，正在提交任务…";
+
     const requestBody = new FormData();
     requestBody.append("video_sessions", sessions.slice(0, -1).join(","));
     requestBody.append("reference_session", sessions[sessions.length - 1]);
@@ -2026,6 +2031,7 @@ oneClickRun.addEventListener("click", async () => {
     state.oneClickSubmissionKey ||= window.crypto?.randomUUID
       ? window.crypto.randomUUID()
       : Date.now() + "-" + Math.random().toString(16).slice(2);
+    uploadPhase = false;
     const resp = await fetch("/api/oneclick", {
       method: "POST",
       headers: { "Idempotency-Key": state.oneClickSubmissionKey },
@@ -2034,10 +2040,18 @@ oneClickRun.addEventListener("click", async () => {
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || "任务提交失败，请重试。");
     job = data;
+    if (!job.id) throw new Error("服务器未返回任务编号，请稍后在任务记录中确认是否已提交。");
+
+    // 恢复任务进度轮询：提交成功后立即开始查询，后续由 pollOneClick 自行递归。
+    state.oneClickJobId = job.id;
+    syncOneClickButton();
+    $("oneclick-stage").textContent = "已上传，正在识别…";
+    status.textContent = "已上传，正在识别…";
+    pollOneClick(job.id);
 
   } catch (err) {
     $("oneclick-progress").classList.add("hidden");
-    status.textContent = `上传失败：${err.message}`;
+    status.textContent = `${uploadPhase ? "上传失败" : "任务提交失败"}：${err.message}`;
     oneClickRun.disabled = false;
   }
 });
