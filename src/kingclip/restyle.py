@@ -106,8 +106,10 @@ def build_spans(
     """
     spans: list[SourceSpan] = []
     for event in sorted(events, key=lambda e: e.timestamp):
-        start = max(0.0, event.timestamp - pre)
-        end = min(duration, event.timestamp + post)
+        event_start = event.uncertain_start if event.uncertain_start is not None else event.timestamp
+        event_end = event.uncertain_end if event.uncertain_end is not None else event.timestamp
+        start = max(0.0, event_start - pre)
+        end = min(duration, event_end + post)
         if end - start < min_span:
             continue
         if merge_overlaps and spans and start <= spans[-1].end:

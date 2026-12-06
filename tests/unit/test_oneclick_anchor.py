@@ -247,3 +247,21 @@ def test_mix_background_audio_loops_music_to_full_video_duration(monkeypatch, tm
     graph = command[command.index("-filter_complex") + 1]
     assert "[0:a:0]" in graph and "[1:a:0]" in graph
     assert "amix=" in graph
+
+
+
+def test_build_spans_include_multi_kill_uncertainty_interval():
+    from pathlib import Path
+
+    from kingclip.detect.dedupe import Event
+    from kingclip.restyle import build_spans
+
+    event = Event(
+        timestamp=10.0, event_type="kill", label="个人击杀计数变化 +2",
+        tier=1, confidence=0.95, raw_text="K5 (+2)", frame_index=300,
+        end_timestamp=10.25, needs_review=True, anchor_source="kills",
+        change_count=2, uncertain_start=9.75, uncertain_end=10.0,
+    )
+    spans = build_spans(Path("game.mp4"), 30.0, [event], pre=3.0, post=3.0, merge_overlaps=False)
+    assert len(spans) == 1
+    assert (spans[0].start, spans[0].end) == (6.75, 13.0)

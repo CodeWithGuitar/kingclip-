@@ -141,14 +141,17 @@ class KillCounterScan:
 
 
 def parse_kill_count(text: str) -> int | None:
-    """从 OCR 文本里取击杀数。纯函数。只接受 1~2 位数字。"""
+    """只接受完整的 1~2 位数字，避免从 OCR 杂字里误捡一个数字。"""
     if not text:
         return None
-    cleaned = re.sub(r"\s+", "", text)
-    # In this digits-only HUD crop, OCR commonly mistakes the zero glyph for O.
+    cleaned = re.sub(r"\\s+", "", text)
     normalized = cleaned.translate(str.maketrans({"O": "0", "o": "0"}))
-    match = re.search(r"\d{1,2}", normalized)
-    return int(match.group()) if match else None
+    if not re.fullmatch(r"\\d{1,2}", normalized):
+        return None
+    return int(normalized)
+
+
+OCR_MIN_CONFIDENCE = 0.60
 
 
 def read_kill_count(
@@ -159,64 +162,88 @@ def read_kill_count(
 
 
 def read_kill_count_crop(engine: RapidOcrEngine, crop: np.ndarray) -> int | None:
-    """直接读取已经裁好的击杀数字 ROI，避免重复裁整张画面。"""
+    """读取已裁好的击杀数字 ROI；低置信度或混杂文本不作为击杀数。"""
     if crop.size == 0:
         return None
     big = cv2.resize(crop, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
     result = engine.recognize(big)
+    candidates = []
     for item in result.items:
+        score = float(getattr(item, "score", 0.0) or 0.0)
+        if score < OCR_MIN_CONFIDENCE:
+            continue
         value = parse_kill_count(item.text)
         if value is not None:
-            return value
-    return None
+            candidates.append((score, value))
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 def diff_counts(
     readings: list[tuple[float, int | None]],
     *,
     max_jump: int = MAX_JUMP,
+    confirm_samples: int = 2,
+    confirm_gap_sec: float = 0.75,
 ) -> list[KillMoment]:
-    """从 `(时间戳, 击杀数或 None)` 序列里提取递增时刻。纯函数。
+    """提取稳定的击杀数变化；新数字需在短时间内连续确认两次。
 
-    单调性约束：击杀数只增不减；回退（回放拖动/误读）重置基线但不回退峰值。
-    一次读取中涨多个人头时保留真实时间区间，不伪造每颗击杀的精确时刻。
+    事件时间仍使用第一次读到新数字的时间，第二次读取只负责确认，
+    避免一帧 OCR 错读就凭空生成一段剪辑。
     """
+    if confirm_samples < 1:
+        raise ValueError("confirm_samples 必须至少为 1")
     moments: list[KillMoment] = []
-    prev: tuple[int, float] | None = None
+    prev_t: float | None = None
     peak: int | None = None
+    candidate_value: int | None = None
+    candidate_start: float | None = None
+    candidate_hits = 0
+    candidate_last: float | None = None
+
+    def reset_candidate() -> None:
+        nonlocal candidate_value, candidate_start, candidate_hits, candidate_last
+        candidate_value = None
+        candidate_start = None
+        candidate_hits = 0
+        candidate_last = None
+
     for ts, value in readings:
         if value is None:
+            if candidate_last is not None and ts - candidate_last > confirm_gap_sec:
+                reset_candidate()
             continue
-        if prev is None:
-            prev, peak = (value, ts), value
+        if peak is None:
+            peak, prev_t = value, ts
             continue
-        assert peak is not None
         if value < peak:
-            prev = (value, ts)
+            prev_t = ts
+            reset_candidate()
             continue
         delta = value - peak
-        if delta == 0:
-            prev = (value, ts)
+        if delta == 0 or delta > max_jump:
+            prev_t = ts
+            reset_candidate()
             continue
-        if delta > max_jump:
-            prev = (value, ts)  # 误读，峰值不动
-            continue
-        prev_t = prev[1]
-        if delta == 1:
-            moments.append(KillMoment(ts, value))
+        if candidate_value == value and candidate_last is not None and ts - candidate_last <= confirm_gap_sec:
+            candidate_hits += 1
         else:
-            moments.append(
-                KillMoment(
-                    timestamp=round((prev_t + ts) / 2.0, 2),
-                    count=value,
-                    change_count=delta,
-                    uncertain_start=prev_t,
-                    uncertain_end=ts,
-                    needs_review=True,
-                )
-            )
-        peak = value
-        prev = (value, ts)
+            candidate_value, candidate_start, candidate_hits = value, ts, 1
+        candidate_last = ts
+        if candidate_hits < confirm_samples:
+            continue
+        assert candidate_start is not None and prev_t is not None
+        confirmed_delta = value - peak
+        if confirmed_delta == 1:
+            moments.append(KillMoment(candidate_start, value))
+        else:
+            moments.append(KillMoment(
+                timestamp=round((prev_t + candidate_start) / 2.0, 2),
+                count=value, change_count=confirmed_delta,
+                uncertain_start=prev_t, uncertain_end=candidate_start,
+                needs_review=True,
+            ))
+        peak, prev_t = value, ts
+        reset_candidate()
     return moments
 
 

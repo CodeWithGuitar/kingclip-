@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=oneclick-accuracy-music-v1" />
+<link rel="stylesheet" href="/style.css?v=oneclick-audio-choice-v3" />
 </head>
 <body>
 <header class="topbar">
@@ -213,6 +213,30 @@
       <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
       <span class="picked" id="oneclick-reference-name">未选择</span>
     </div>
+
+    <div class="oneclick-music">
+      <div class="oneclick-music-title">背景音乐</div>
+      <div class="options">
+        <label class="option checked">
+          <input type="radio" name="oneclick-music-mode" value="reference" checked />
+          <span><strong>使用参考视频的音乐</strong><span>从参考视频中提取音乐并混入成片</span></span>
+        </label>
+        <label class="option">
+          <input type="radio" name="oneclick-music-mode" value="none" />
+          <span><strong>不添加背景音乐</strong><span>保留游戏原声</span></span>
+        </label>
+        <label class="option">
+          <input type="radio" name="oneclick-music-mode" value="custom" />
+          <span><strong>使用我自己的音乐</strong><span>上传 MP3、M4A 或 WAV 文件</span></span>
+        </label>
+      </div>
+      <div class="sub-upload" id="oneclick-music-box">
+        <input type="file" id="oneclick-music" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" hidden />
+        <button class="ghost" type="button" id="oneclick-music-pick">选择音乐文件</button>
+        <span class="picked" id="oneclick-music-name">未选择</span>
+      </div>
+    </div>
+
     <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
     <div class="oneclick-progress hidden" id="oneclick-progress">
       <div class="progress"><div class="bar" id="oneclick-progress-bar"></div></div>
@@ -505,6 +529,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=oneclick-accuracy-music-v2"></script>
+<script src="/app.js?v=oneclick-audio-choice-v3"></script>
 </body>
 </html>

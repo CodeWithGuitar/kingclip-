@@ -28,6 +28,8 @@ def test_parse_kill_count():
     assert parse_kill_count("") is None
     assert parse_kill_count(None) is None
     assert parse_kill_count("X") is None
+    assert parse_kill_count("K4") is None
+    assert parse_kill_count("4K") is None
 
 
 def test_default_kill_rect_targets_the_personal_counter_digit():
@@ -49,35 +51,35 @@ def test_diff_counts_first_value_only_sets_baseline():
 
 
 def test_diff_counts_records_each_increment():
-    moments = diff_counts([(0.0, 3), (1.0, 4), (2.0, 5)])
-    assert [m.timestamp for m in moments] == [1.0, 2.0]
+    moments = diff_counts([(0.0, 3), (0.5, 4), (0.75, 4), (1.0, 5), (1.25, 5)])
+    assert [m.timestamp for m in moments] == [0.5, 1.0]
     assert [m.count for m in moments] == [4, 5]
 
 
 def test_diff_counts_skips_unreadable_frames():
-    moments = diff_counts([(0.0, 3), (0.5, None), (1.0, 4)])
+    moments = diff_counts([(0.0, 3), (0.5, None), (1.0, 4), (1.25, 4)])
     assert len(moments) == 1
     assert moments[0].timestamp == 1.0
 
 
 def test_diff_counts_rollback_does_not_double_count():
-    readings = [(0.0, 3), (1.0, 4), (2.0, 3), (3.0, 4), (4.0, 5)]
+    readings = [(0.0, 3), (1.0, 4), (1.25, 4), (2.0, 3), (3.0, 4), (3.25, 4), (4.0, 5), (4.25, 5)]
     assert [m.timestamp for m in diff_counts(readings)] == [1.0, 4.0]
 
 
 def test_diff_counts_preserves_multi_kill_uncertainty_interval():
-    moments = diff_counts([(0.0, 2), (1.0, 4)])
+    moments = diff_counts([(0.0, 2), (0.25, 4), (0.5, 4)])
     assert len(moments) == 1
-    assert moments[0].timestamp == 0.5
+    assert moments[0].timestamp == 0.12
     assert moments[0].count == 4
     assert moments[0].change_count == 2
     assert moments[0].uncertain_start == 0.0
-    assert moments[0].uncertain_end == 1.0
+    assert moments[0].uncertain_end == 0.25
     assert moments[0].needs_review is True
 
 
 def test_diff_counts_single_increment_has_no_uncertainty_interval():
-    moment = diff_counts([(1.0, 3), (2.0, 4)])[0]
+    moment = diff_counts([(1.0, 3), (2.0, 4), (2.25, 4)])[0]
     assert moment.timestamp == 2.0
     assert moment.change_count == 1
     assert moment.uncertain_start is None
@@ -86,7 +88,7 @@ def test_diff_counts_single_increment_has_no_uncertainty_interval():
 
 
 def test_diff_counts_ignores_huge_jump():
-    moments = diff_counts([(0.0, 2), (1.0, 9), (2.0, 3)])
+    moments = diff_counts([(0.0, 2), (1.0, 9), (2.0, 3), (2.25, 3)])
     assert [m.timestamp for m in moments] == [2.0]
 
 
@@ -198,11 +200,11 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
         def warmup(self):
             pass
 
-    values = iter([0, 1])
+    values = iter([0, 1, 1])
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
     monkeypatch.setattr(
         kc, "iter_frames",
-        lambda meta, **kw: iter([_F(0.0, 0), _F(0.5, 255)]),
+        lambda meta, **kw: iter([_F(0.0, 0), _F(0.25, 255), _F(0.5, 255)]),
     )
     monkeypatch.setattr(kc, "read_kill_count_crop", lambda ocr, crop: next(values))
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
@@ -281,3 +283,27 @@ def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
     )
     with pytest.raises(KillCounterError, match="已能读取个人击杀计数"):
         scan_kill_counter(meta)
+
+
+
+def test_diff_counts_ignores_one_frame_ocr_spike():
+    readings = [(0.0, 3), (0.25, 4), (0.5, 3), (0.75, 3), (1.0, 4), (1.25, 4)]
+    assert [(m.timestamp, m.count) for m in diff_counts(readings)] == [(1.0, 4)]
+
+
+def test_read_kill_count_crop_ignores_low_confidence_and_non_digit_text():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from kingclip.kill_counter import read_kill_count_crop
+
+    class _Engine:
+        def recognize(self, image):
+            return SimpleNamespace(items=[
+                SimpleNamespace(text="K4", score=0.99),
+                SimpleNamespace(text="5", score=0.40),
+                SimpleNamespace(text="4", score=0.92),
+            ])
+
+    assert read_kill_count_crop(_Engine(), np.zeros((42, 38, 3), dtype=np.uint8)) == 4
