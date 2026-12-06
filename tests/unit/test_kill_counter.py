@@ -177,7 +177,7 @@ def test_scan_low_read_ratio_raises(monkeypatch):
 
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
     monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(i / 2) for i in range(10)]))
-    monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: None)
+    monkeypatch.setattr(kc, "read_kill_count_crop", lambda ocr, crop: None)
     with pytest.raises(KillCounterError, match="个人击杀计数 OCR 读取率") as exc:
         scan_kill_counter(__import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
             path="x.mp4", width=1920, height=1080, duration_sec=5.0, fps=30.0,
@@ -204,7 +204,7 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
         kc, "iter_frames",
         lambda meta, **kw: iter([_F(0.0, 0), _F(0.5, 255)]),
     )
-    monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: next(values))
+    monkeypatch.setattr(kc, "read_kill_count_crop", lambda ocr, crop: next(values))
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
         path="x.mp4", width=1920, height=1080, duration_sec=1.0, fps=30.0,
         codec="h264", pix_fmt="yuv420p",
@@ -274,7 +274,7 @@ def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
 
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
     monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(0.0), _F(0.5)]))
-    monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: 0)
+    monkeypatch.setattr(kc, "read_kill_count_crop", lambda ocr, crop: 0)
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
         path="x.mp4", width=1920, height=1080, duration_sec=1.0, fps=30.0,
         codec="h264", pix_fmt="yuv420p",
