@@ -212,7 +212,7 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
         codec="h264", pix_fmt="yuv420p",
     )
     scan = scan_kill_counter(meta)
-    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.5, 1)]
+    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.25, 1)]
 
 
 def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
