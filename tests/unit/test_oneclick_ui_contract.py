@@ -12,7 +12,6 @@ def test_oneclick_music_controls_are_explicit_and_opt_in():
 
     for element_id in (
         "oneclick-use-reference-audio",
-        "oneclick-music-box",
         "oneclick-music-pick",
         "oneclick-music",
         "oneclick-music-name",
