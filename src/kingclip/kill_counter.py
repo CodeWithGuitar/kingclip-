@@ -65,7 +65,7 @@ class KillCounterError(RuntimeError):
     """击杀计数读不出来或整段没有变化。"""
 
 
-def default_kill_rect(width: int, height: int) -> "KillRect":
+def default_kill_rect(width: int, height: int) -> KillRect:
     """按横屏画面高度缩放，并保持 HUD 框距右边缘的距离。
 
     1920x1080 基准 ROI 为 x=1448..1486、y=128..170。
