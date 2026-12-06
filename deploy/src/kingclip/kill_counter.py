@@ -274,7 +274,7 @@ def scan_kill_counter(
             meta, fps=fps, max_frames=max_frames, crop_rect=crop_rect
         ):
             frames += 1
-            changed = _roi_changed(last_crop, frame.image)
+            changed = last_crop is not None and _roi_changed(last_crop, frame.image)
             retry_now = retry_candidate
             heartbeat_due = (
                 last_ocr_timestamp is None

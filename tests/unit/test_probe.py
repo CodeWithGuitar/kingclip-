@@ -59,6 +59,6 @@ def test_iter_frames_can_crop_inside_ffmpeg_before_python_pipe(synth_video):
     video, _truth = synth_video
     meta = probe(video)
     frame = next(iter_frames(
-        meta, fps=1.0, max_frames=1, crop_rect=(10, 20, 80, 40)
+        meta, fps=1.0, max_frames=1, crop_rect=(965, 85, 25, 28)
     ))
-    assert frame.image.shape == (40, 80, 3)
+    assert frame.image.shape == (28, 25, 3)

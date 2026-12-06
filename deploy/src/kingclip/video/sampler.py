@@ -57,7 +57,7 @@ def _build_command(
         ):
             raise ValueError("crop_rect 超出视频画面范围")
         # 先按目标帧率丢帧，再在 FFmpeg 内裁剪；Python 只接收需要分析的小区域。
-        filters.append(f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y}")
+        filters.append(f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y}:exact=1")
         width, height = crop_width, crop_height
         if scale_width and scale_width != width:
             target_w = int(scale_width)
