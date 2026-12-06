@@ -229,22 +229,26 @@ def scan_kill_counter(
     max_frames: int = 0,
     min_read_ratio: float = 0.5,
 ) -> KillCounterScan:
-    """逐帧采样并 OCR 右上角个人击杀计数，准确性优先。
+    """每个采样点都 OCR 右上角个人击杀数，但只把小 ROI 传给 Python。
 
-    不用画面变化门控，不把上次读到的数字复制给后续帧。
-    每个采样点都真实识别一次，避免快速数字变化在门控中被跳过。
+    不用画面变化门控，不复用上一帧的数字；FFmpeg 先裁出数字区域，
+    每个采样帧再独立执行 OCR，兼顾准确性和数据传输效率。
     """
     ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
     ocr.warmup()
     box = rect or KillRect(*DEFAULT_KILL_RECT)
+    width, height = meta.display_size
+    crop_rect = box.pixel_bounds(width, height)
     frames = 0
     reads = 0
 
     def readings():
         nonlocal frames, reads
-        for frame in iter_frames(meta, fps=fps, max_frames=max_frames):
+        for frame in iter_frames(
+            meta, fps=fps, max_frames=max_frames, crop_rect=crop_rect
+        ):
             frames += 1
-            value = read_kill_count(ocr, frame.image, box)
+            value = read_kill_count_crop(ocr, frame.image)
             if value is not None:
                 reads += 1
             yield frame.timestamp, value

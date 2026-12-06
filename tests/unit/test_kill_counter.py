@@ -213,7 +213,7 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
     assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.5, 1)]
 
 
-def test_scan_ocr_checks_every_sample_for_accuracy(monkeypatch):
+def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
     import numpy as np
 
     from kingclip import kill_counter as kc
@@ -221,7 +221,7 @@ def test_scan_ocr_checks_every_sample_for_accuracy(monkeypatch):
     class _F:
         def __init__(self, index):
             self.timestamp = index / 4
-            self.image = np.full((1080, 1920, 3), index, dtype=np.uint8)
+            self.image = np.full((42, 38, 3), index, dtype=np.uint8)
 
     class _E:
         def warmup(self):
@@ -229,17 +229,19 @@ def test_scan_ocr_checks_every_sample_for_accuracy(monkeypatch):
 
     values = iter([0] * 10 + [1] * 10)
     calls = []
+    iter_args = {}
 
-    def fake_read(engine, image, rect):
-        calls.append((image.shape, rect))
+    def fake_iter(meta, **kwargs):
+        iter_args.update(kwargs)
+        return iter([_F(index) for index in range(20)])
+
+    def fake_read(engine, crop):
+        calls.append(crop.shape)
         return next(values)
 
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
-    monkeypatch.setattr(
-        kc, "iter_frames",
-        lambda meta, **kw: iter([_F(index) for index in range(20)]),
-    )
-    monkeypatch.setattr(kc, "read_kill_count", fake_read)
+    monkeypatch.setattr(kc, "iter_frames", fake_iter)
+    monkeypatch.setattr(kc, "read_kill_count_crop", fake_read)
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
         path="x.mp4", width=1920, height=1080, duration_sec=5.0, fps=30.0,
         codec="h264", pix_fmt="yuv420p",
@@ -247,10 +249,12 @@ def test_scan_ocr_checks_every_sample_for_accuracy(monkeypatch):
 
     scan = scan_kill_counter(meta)
 
+    assert iter_args["fps"] == 4.0
+    assert iter_args["crop_rect"] == (1448, 128, 38, 42)
     assert scan.frames == 20
     assert scan.ocr_calls == 20
     assert len(calls) == 20
-    assert all(shape == (1080, 1920, 3) for shape, _rect in calls)
+    assert all(shape == (42, 38, 3) for shape in calls)
     assert scan.skipped_frames == 0
     assert scan.read_ratio == 1.0
     assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(2.5, 1)]
