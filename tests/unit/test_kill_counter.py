@@ -190,9 +190,9 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
     from kingclip import kill_counter as kc
 
     class _F:
-        def __init__(self, ts):
+        def __init__(self, ts, value):
             self.timestamp = ts
-            self.image = __import__("numpy").zeros((10, 10, 3), dtype="uint8")
+            self.image = __import__("numpy").full((10, 10, 3), value, dtype="uint8")
 
     class _E:
         def warmup(self):
@@ -200,7 +200,10 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
 
     values = iter([0, 1])
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
-    monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(0.0), _F(0.5)]))
+    monkeypatch.setattr(
+        kc, "iter_frames",
+        lambda meta, **kw: iter([_F(0.0, 0), _F(0.5, 255)]),
+    )
     monkeypatch.setattr(kc, "read_kill_count", lambda ocr, image, rect: next(values))
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
         path="x.mp4", width=1920, height=1080, duration_sec=1.0, fps=30.0,
@@ -208,6 +211,48 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
     )
     scan = scan_kill_counter(meta)
     assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.5, 1)]
+
+
+def test_scan_uses_roi_change_gate_and_periodic_ocr_heartbeat(monkeypatch):
+    from kingclip import kill_counter as kc
+    import numpy as np
+
+    class _F:
+        def __init__(self, index):
+            self.timestamp = index / 2
+            level = 255 if index >= 5 else 0
+            self.image = np.full((42, 38, 3), level, dtype=np.uint8)
+
+    class _E:
+        def warmup(self):
+            pass
+
+    values = iter([0, 1, 1, 1, 1, 1])
+    calls = []
+
+    def fake_read(engine, image, rect):
+        calls.append(image.shape)
+        return next(values)
+
+    monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
+    monkeypatch.setattr(
+        kc, "iter_frames",
+        lambda meta, **kw: iter([_F(index) for index in range(20)]),
+    )
+    monkeypatch.setattr(kc, "read_kill_count", fake_read)
+    meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
+        path="x.mp4", width=1920, height=1080, duration_sec=10.0, fps=30.0,
+        codec="h264", pix_fmt="yuv420p",
+    )
+
+    scan = scan_kill_counter(meta)
+
+    assert scan.frames == 20
+    assert scan.ocr_calls == len(calls)
+    assert scan.ocr_calls < scan.frames
+    assert scan.skipped_frames == scan.frames - scan.ocr_calls
+    assert scan.read_ratio == 1.0
+    assert [(m.timestamp, m.count) for m in scan.moments] == [(2.5, 1)]
 
 
 def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):

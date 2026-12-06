@@ -44,11 +44,30 @@ def _build_command(
     scale_width: int,
     start: float,
     duration: float | None,
+    crop_rect: tuple[int, int, int, int] | None,
 ) -> tuple[list[str], int, int]:
-    width, height = _target_size(meta, scale_width)
     filters = [f"fps={fps:.6f}"]
-    if (width, height) != tuple(meta.display_size):
-        filters.append(f"scale={width}:{height}:flags=bicubic")
+    if crop_rect is not None:
+        crop_x, crop_y, crop_width, crop_height = crop_rect
+        source_width, source_height = meta.display_size
+        if (
+            crop_x < 0 or crop_y < 0 or crop_width < 1 or crop_height < 1
+            or crop_x + crop_width > source_width
+            or crop_y + crop_height > source_height
+        ):
+            raise ValueError("crop_rect 超出视频画面范围")
+        # 先按目标帧率丢帧，再在 FFmpeg 内裁剪；Python 只接收需要分析的小区域。
+        filters.append(f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y}")
+        width, height = crop_width, crop_height
+        if scale_width and scale_width != width:
+            target_w = int(scale_width)
+            target_h = int(round(height * target_w / width / 2) * 2)
+            filters.append(f"scale={target_w}:{max(2, target_h)}:flags=bicubic")
+            width, height = target_w, max(2, target_h)
+    else:
+        width, height = _target_size(meta, scale_width)
+        if (width, height) != tuple(meta.display_size):
+            filters.append(f"scale={width}:{height}:flags=bicubic")
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     # 输入端 seek 比输出端 seek 快得多；配合 -t 精确截取区间
@@ -107,10 +126,12 @@ def iter_frames(
     start: float = 0.0,
     duration: float | None = None,
     max_frames: int = 0,
+    crop_rect: tuple[int, int, int, int] | None = None,
 ) -> Iterator[Frame]:
-    """按 fps 抽帧并逐帧产出，内存占用与视频时长无关。"""
+    """按 fps 流式抽帧；可在 FFmpeg 内先裁剪 ROI，避免整帧经管道传给 Python。"""
     cmd, width, height = _build_command(
-        meta, fps=fps, scale_width=scale_width, start=start, duration=duration
+        meta, fps=fps, scale_width=scale_width, start=start, duration=duration,
+        crop_rect=crop_rect,
     )
     frame_bytes = width * height * 3
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from kingclip.video.probe import ProbeError, ensure_ffmpeg, probe
+from kingclip.video.sampler import iter_frames
 
 
 def test_ffmpeg_available():
@@ -52,3 +53,12 @@ def test_probe_non_video_file(tmp_path):
     junk.write_bytes(b"not a video at all" * 100)
     with pytest.raises(ProbeError):
         probe(junk)
+
+
+def test_iter_frames_can_crop_inside_ffmpeg_before_python_pipe(synth_video):
+    video, _truth = synth_video
+    meta = probe(video)
+    frame = next(iter_frames(
+        meta, fps=1.0, max_frames=1, crop_rect=(10, 20, 80, 40)
+    ))
+    assert frame.image.shape == (40, 80, 3)

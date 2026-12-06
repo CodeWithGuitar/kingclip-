@@ -70,13 +70,20 @@ class KillRect:
     w: float
     h: float
 
-    def crop(self, image: np.ndarray) -> np.ndarray:
-        height, width = image.shape[:2]
+    def pixel_bounds(self, width: int, height: int) -> tuple[int, int, int, int]:
+        """把归一化 ROI 转成 FFmpeg/OpenCV 共用的像素边界。"""
         x1 = max(0, int(width * self.x))
         y1 = max(0, int(height * self.y))
         x2 = min(width, int(width * (self.x + self.w)))
         y2 = min(height, int(height * (self.y + self.h)))
-        return image[y1:y2, x1:x2]
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("击杀计数 ROI 超出视频画面范围")
+        return x1, y1, x2 - x1, y2 - y1
+
+    def crop(self, image: np.ndarray) -> np.ndarray:
+        height, width = image.shape[:2]
+        x, y, crop_width, crop_height = self.pixel_bounds(width, height)
+        return image[y:y + crop_height, x:x + crop_width]
 
 
 @dataclass(frozen=True)
@@ -110,10 +117,14 @@ class KillCounterScan:
     moments: list[KillMoment]
     frames: int
     reads: int
+    ocr_calls: int = 0
+    skipped_frames: int = 0
 
     @property
     def read_ratio(self) -> float:
-        return round(self.reads / self.frames, 3) if self.frames else 0.0
+        # reads 是真正 OCR 成功次数；旧版构造方式没有 ocr_calls，兼容按 frames 计算。
+        attempts = self.ocr_calls or self.frames
+        return round(self.reads / attempts, 3) if attempts else 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -121,6 +132,8 @@ class KillCounterScan:
                      "w": round(self.rect.w, 5), "h": round(self.rect.h, 5)},
             "frames": self.frames,
             "reads": self.reads,
+            "ocr_calls": self.ocr_calls or self.frames,
+            "skipped_frames": self.skipped_frames,
             "read_ratio": self.read_ratio,
             "kill_count": sum(moment.change_count for moment in self.moments),
             "kills": [m.as_dict() for m in self.moments],
@@ -141,8 +154,12 @@ def parse_kill_count(text: str) -> int | None:
 def read_kill_count(
     engine: RapidOcrEngine, image: np.ndarray, rect: KillRect
 ) -> int | None:
-    """读一帧的击杀数。数字太小，必须放大后再交给 OCR。"""
-    crop = rect.crop(image)
+    """从完整画面读取击杀数；数字太小，必须放大后再交给 OCR。"""
+    return read_kill_count_crop(engine, rect.crop(image))
+
+
+def read_kill_count_crop(engine: RapidOcrEngine, crop: np.ndarray) -> int | None:
+    """直接读取已经裁好的击杀数字 ROI，避免重复裁整张画面。"""
     if crop.size == 0:
         return None
     big = cv2.resize(crop, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
@@ -203,6 +220,27 @@ def diff_counts(
     return moments
 
 
+# 仅当击杀数字 ROI 发生明显变化时才调用 OCR；同时定期全量复查，防止门控漏掉变化。
+OCR_HEARTBEAT_SEC = 2.0
+ROI_DIFF_MEAN_THRESHOLD = 1.0
+ROI_DIFF_PIXEL_THRESHOLD = 14
+ROI_DIFF_RATIO_THRESHOLD = 0.02
+
+
+def _roi_changed(previous: np.ndarray | None, current: np.ndarray) -> bool:
+    """廉价判断小 HUD 区域是否变化；保守阈值优先避免漏掉数字更新。"""
+    if previous is None or previous.shape != current.shape:
+        return True
+    prev_gray = cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY)
+    curr_gray = cv2.cvtColor(current, cv2.COLOR_BGR2GRAY)
+    prev_gray = cv2.GaussianBlur(prev_gray, (3, 3), 0)
+    curr_gray = cv2.GaussianBlur(curr_gray, (3, 3), 0)
+    delta = cv2.absdiff(prev_gray, curr_gray)
+    mean_diff = float(np.mean(delta))
+    changed_ratio = float(np.count_nonzero(delta >= ROI_DIFF_PIXEL_THRESHOLD)) / float(delta.size)
+    return mean_diff >= ROI_DIFF_MEAN_THRESHOLD or changed_ratio >= ROI_DIFF_RATIO_THRESHOLD
+
+
 def scan_kill_counter(
     meta: VideoMeta,
     *,
@@ -212,37 +250,79 @@ def scan_kill_counter(
     max_frames: int = 0,
     min_read_ratio: float = 0.5,
 ) -> KillCounterScan:
-    """扫描整段视频，从击杀计数变化得到击杀时刻。"""
+    """扫描整段视频。先在 FFmpeg 内裁 HUD，再以变化门控减少重复 OCR。"""
     ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
     ocr.warmup()
     box = rect or KillRect(*DEFAULT_KILL_RECT)
+    width, height = meta.display_size
+    crop_rect = box.pixel_bounds(width, height)
+    # iter_frames 返回的已经是 HUD ROI，不再是完整视频帧。
+    roi_rect = KillRect(0.0, 0.0, 1.0, 1.0)
     frames = 0
     reads = 0
+    ocr_calls = 0
+    skipped_frames = 0
+    last_value: int | None = None
+    last_crop: np.ndarray | None = None
+    last_ocr_timestamp: float | None = None
+    retry_candidate = False
 
     def readings():
-        nonlocal frames, reads
-        for frame in iter_frames(meta, fps=fps, max_frames=max_frames):
+        nonlocal frames, reads, ocr_calls, skipped_frames
+        nonlocal last_value, last_crop, last_ocr_timestamp, retry_candidate
+        for frame in iter_frames(
+            meta, fps=fps, max_frames=max_frames, crop_rect=crop_rect
+        ):
             frames += 1
-            value = read_kill_count(ocr, frame.image, box)
-            if value is not None:
-                reads += 1
-            yield frame.timestamp, value
+            changed = _roi_changed(last_crop, frame.image)
+            retry_now = retry_candidate
+            heartbeat_due = (
+                last_ocr_timestamp is None
+                or frame.timestamp - last_ocr_timestamp >= OCR_HEARTBEAT_SEC
+            )
+            should_ocr = last_value is None or changed or retry_now or heartbeat_due
+
+            if should_ocr:
+                value = read_kill_count(ocr, frame.image, roi_rect)
+                ocr_calls += 1
+                last_ocr_timestamp = frame.timestamp
+                if value is not None:
+                    reads += 1
+                    last_value = value
+                    # 变化后的下一帧再确认一次，防止数字动画/短暂模糊造成误读。
+                    retry_candidate = changed
+                    if retry_now and not changed:
+                        retry_candidate = False
+                else:
+                    retry_candidate = changed or retry_now
+                effective_value = last_value
+            else:
+                skipped_frames += 1
+                effective_value = last_value
+
+            yield frame.timestamp, effective_value
+            last_crop = frame.image
 
     moments = diff_counts(list(readings()))
-    if frames and reads / frames < min_read_ratio:
+    read_ratio = reads / ocr_calls if ocr_calls else 0.0
+    if frames and read_ratio < min_read_ratio:
         rect_detail = ", ".join(f"{value:.4f}" for value in (box.x, box.y, box.w, box.h))
         raise KillCounterError(
-            f"个人击杀计数 OCR 读取率只有 {reads / frames:.0%}（{reads}/{frames} 帧）。"
+            f"个人击杀计数 OCR 读取率只有 {read_ratio:.0%}（{reads}/{ocr_calls} 次识别）。"
             f"扫描框是右上角小剑旁的个人计数区域（归一化 ROI x,y,w,h={rect_detail}）；"
             "这表示该框中的数字未能可靠读出，不是视频格式错误。"
             "请核对录屏中的 HUD 位置、画面比例和数字清晰度。"
         )
     if not moments:
         raise KillCounterError(
-            f"已能读取个人击杀计数，但扫描期间未检测到计数变化（读取率 {reads}/{frames} 帧）；"
+            f"已能读取个人击杀计数，但扫描期间未检测到计数变化"
+            f"（OCR 读取率 {read_ratio:.0%}，识别 {reads}/{ocr_calls} 次）；"
             "没有可用的击杀时刻。请确认计数在这段录屏中确实增长。"
         )
-    return KillCounterScan(rect=box, moments=moments, frames=frames, reads=reads)
+    return KillCounterScan(
+        rect=box, moments=moments, frames=frames, reads=reads,
+        ocr_calls=ocr_calls, skipped_frames=skipped_frames,
+    )
 
 
 def moments_to_events(moments: list[KillMoment]) -> list[Event]:
