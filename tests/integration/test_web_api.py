@@ -54,7 +54,9 @@ def test_index_page_served(client):
     assert resp.status_code == 200
     assert "KingClip" in resp.text
     assert 'value="kills"' in resp.text
-    assert 'value="broadcast"' in resp.text
+    assert 'value="broadcast"' not in resp.text
+    assert "个人击杀计数" in resp.text
+    assert "粗剪和一键精剪统一使用这组时间" in resp.text
     assert 'value="score"' not in resp.text
     assert "观战用这个" not in resp.text
     assert "自己打的录屏用这个" not in resp.text
