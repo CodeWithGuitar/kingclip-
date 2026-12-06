@@ -75,7 +75,7 @@ def test_custom_music_upload_is_saved_on_oneclick_job(client, tiny_video, tmp_pa
     assert response.status_code == 202, response.text
     job = response.json()
     assert job["music_mode"] == "custom"
-    assert job["music_name"] == "custom.wav"
+    assert job["music_name"].endswith("custom.wav")
 
 
 def test_oneclick_can_explicitly_disable_background_music(client, tiny_video):

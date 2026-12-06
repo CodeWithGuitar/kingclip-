@@ -213,26 +213,25 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
     assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(0.5, 1)]
 
 
-def test_scan_uses_roi_change_gate_and_periodic_ocr_heartbeat(monkeypatch):
+def test_scan_ocr_checks_every_sample_for_accuracy(monkeypatch):
     import numpy as np
 
     from kingclip import kill_counter as kc
 
     class _F:
         def __init__(self, index):
-            self.timestamp = index / 2
-            level = 255 if index >= 5 else 0
-            self.image = np.full((42, 38, 3), level, dtype=np.uint8)
+            self.timestamp = index / 4
+            self.image = np.full((1080, 1920, 3), index, dtype=np.uint8)
 
     class _E:
         def warmup(self):
             pass
 
-    values = iter([0, 0, 1, 1, 1, 1, 1])
+    values = iter([0] * 10 + [1] * 10)
     calls = []
 
     def fake_read(engine, image, rect):
-        calls.append(image.shape)
+        calls.append((image.shape, rect))
         return next(values)
 
     monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
@@ -242,18 +241,19 @@ def test_scan_uses_roi_change_gate_and_periodic_ocr_heartbeat(monkeypatch):
     )
     monkeypatch.setattr(kc, "read_kill_count", fake_read)
     meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
-        path="x.mp4", width=1920, height=1080, duration_sec=10.0, fps=30.0,
+        path="x.mp4", width=1920, height=1080, duration_sec=5.0, fps=30.0,
         codec="h264", pix_fmt="yuv420p",
     )
 
     scan = scan_kill_counter(meta)
 
     assert scan.frames == 20
-    assert scan.ocr_calls == len(calls)
-    assert scan.ocr_calls < scan.frames
-    assert scan.skipped_frames == scan.frames - scan.ocr_calls
+    assert scan.ocr_calls == 20
+    assert len(calls) == 20
+    assert all(shape == (1080, 1920, 3) for shape, _rect in calls)
+    assert scan.skipped_frames == 0
     assert scan.read_ratio == 1.0
-    assert [(m.timestamp, m.count) for m in scan.moments] == [(2.5, 1)]
+    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(2.5, 1)]
 
 
 def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
