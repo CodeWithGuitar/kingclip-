@@ -144,9 +144,9 @@ def parse_kill_count(text: str) -> int | None:
     """只接受完整的 1~2 位数字，避免从 OCR 杂字里误捡一个数字。"""
     if not text:
         return None
-    cleaned = re.sub(r"\\s+", "", text)
+    cleaned = re.sub(r"\s+", "", text)
     normalized = cleaned.translate(str.maketrans({"O": "0", "o": "0"}))
-    if not re.fullmatch(r"\\d{1,2}", normalized):
+    if not re.fullmatch(r"\d{1,2}", normalized):
         return None
     return int(normalized)
 
