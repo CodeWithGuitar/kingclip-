@@ -77,7 +77,7 @@ class OneClickJob:
     kill_post: float = 3.0
     videos: list[str] = field(default_factory=list)
     reference_name: str = ""
-    music_mode: str = "reference"
+    music_mode: str = "none"
     music_name: str = ""
     music_path: str = ""
     total_bytes: int = 0
@@ -143,7 +143,7 @@ class OneClickManager:
                 kill_post     REAL NOT NULL DEFAULT 3.0,
                 videos        TEXT NOT NULL DEFAULT '[]',
                 reference     TEXT NOT NULL DEFAULT '',
-                music_mode    TEXT NOT NULL DEFAULT 'reference',
+                music_mode    TEXT NOT NULL DEFAULT 'none',
                 music_name    TEXT NOT NULL DEFAULT '',
                 music_path    TEXT NOT NULL DEFAULT '',
                 total_bytes   INTEGER NOT NULL DEFAULT 0,
@@ -158,7 +158,7 @@ class OneClickManager:
         # SQLite 的 CREATE TABLE IF NOT EXISTS 不会给旧表追加列；启动时做向前兼容迁移。
         columns = {str(row["name"]) for row in self.db.query("PRAGMA table_info(oneclick_jobs)")}
         migrations = {
-            "music_mode": "TEXT NOT NULL DEFAULT 'reference'",
+            "music_mode": "TEXT NOT NULL DEFAULT 'none'",
             "music_name": "TEXT NOT NULL DEFAULT ''",
             "music_path": "TEXT NOT NULL DEFAULT ''",
         }
@@ -204,7 +204,7 @@ class OneClickManager:
             kill_post=float(row["kill_post"]),
             videos=json.loads(row["videos"] or "[]"),
             reference_name=row["reference"],
-            music_mode=str(row["music_mode"] or "reference"),
+            music_mode=str(row["music_mode"] or "none"),
             music_name=str(row["music_name"] or ""),
             music_path=str(row["music_path"] or ""),
             total_bytes=int(row["total_bytes"]),
@@ -239,7 +239,7 @@ class OneClickManager:
         anchor: str,
         kill_pre: float,
         kill_post: float,
-        music_mode: str = "reference",
+        music_mode: str = "none",
         music_path: Path | None = None,
         music_name: str = "",
         submission_key: str = "",

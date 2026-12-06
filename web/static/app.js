@@ -11,7 +11,7 @@ const state = {
   jobId: null,
   timer: null,
   anchor: "kills",
-  oneClickMusicMode: "reference",
+  oneClickMusicMode: "none",
   oneClickMusicFile: null,
   oneClickSubmissionKey: "",
   oneClickSubmissionFingerprint: "",
@@ -133,17 +133,32 @@ document.querySelectorAll('input[name="anchor-mode"]').forEach((radio) => {
   });
 });
 
-document.querySelectorAll('input[name="oneclick-music-mode"]').forEach((radio) => {
-  radio.addEventListener("change", () => {
-    state.oneClickMusicMode = radio.value;
-    $("oneclick-music-box").classList.toggle("active", state.oneClickMusicMode === "custom");
-    $("oneclick-status").textContent = state.oneClickMusicMode === "reference"
-      ? "将使用参考视频中的音乐。"
-      : state.oneClickMusicMode === "custom"
-        ? "请选择你自己的背景音乐。"
-        : "本次不添加背景音乐。";
-    syncOneClickButton();
-  });
+const oneClickReferenceAudioToggle = $("oneclick-use-reference-audio");
+const oneClickMusicInput = $("oneclick-music");
+
+function updateOneClickMusicStatus() {
+  const status = $("oneclick-music-status");
+  if (state.oneClickMusicMode === "reference") {
+    status.textContent = "已开启：会从参考视频中提取音乐并混入成片。";
+  } else if (state.oneClickMusicMode === "custom") {
+    status.textContent = "将使用你选择的自定义音乐；参考视频音乐不会混入。";
+  } else {
+    status.textContent = "默认保留游戏原声；未开启参考视频音乐。";
+  }
+  $("oneclick-music-remove").hidden = !state.oneClickMusicFile;
+}
+
+oneClickReferenceAudioToggle.addEventListener("change", () => {
+  if (oneClickReferenceAudioToggle.checked) {
+    state.oneClickMusicMode = "reference";
+    state.oneClickMusicFile = null;
+    oneClickMusicInput.value = "";
+    $("oneclick-music-name").textContent = "未选择";
+  } else {
+    state.oneClickMusicMode = state.oneClickMusicFile ? "custom" : "none";
+  }
+  updateOneClickMusicStatus();
+  syncOneClickButton();
 });
 
 /* ---------- BGM ---------- */
@@ -1894,13 +1909,24 @@ oneClickInput.addEventListener("change", () => {
 });
 
 $("oneclick-pick").addEventListener("click", () => oneClickInput.click());
-$("oneclick-music-pick").addEventListener("click", () => $("oneclick-music").click());
-$("oneclick-music").addEventListener("change", (event) => {
+$("oneclick-music-pick").addEventListener("click", () => oneClickMusicInput.click());
+oneClickMusicInput.addEventListener("change", (event) => {
   state.oneClickMusicFile = event.target.files?.[0] || null;
+  if (state.oneClickMusicFile) {
+    state.oneClickMusicMode = "custom";
+    oneClickReferenceAudioToggle.checked = false;
+  } else {
+    state.oneClickMusicMode = oneClickReferenceAudioToggle.checked ? "reference" : "none";
+  }
   $("oneclick-music-name").textContent = state.oneClickMusicFile
     ? `${state.oneClickMusicFile.name} · ${fmtSize(state.oneClickMusicFile.size)}`
     : "未选择";
+  updateOneClickMusicStatus();
   syncOneClickButton();
+});
+$("oneclick-music-remove").addEventListener("click", () => {
+  oneClickMusicInput.value = "";
+  oneClickMusicInput.dispatchEvent(new Event("change"));
 });
 
 /** 用 XMLHttpRequest 上传，这样才能拿到真实的字节级进度。 */

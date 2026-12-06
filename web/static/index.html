@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>KingClip · 王者荣耀高光自动剪辑</title>
-<link rel="stylesheet" href="/style.css?v=oneclick-audio-choice-v3" />
+<link rel="stylesheet" href="/style.css?v=kill-roi-audio-optin-v4" />
 </head>
 <body>
 <header class="topbar">
@@ -206,35 +206,29 @@
     </div>
     <p class="oneclick-lead">
       系统会识别参考视频里的<strong>节奏、调色与转场</strong>，
-      然后用同样的风格自动剪辑你上面选的录屏，并混入参考视频的音乐。
+      再用同样的风格剪辑你选的录屏。背景音乐由你决定，默认保留游戏原声。
     </p>
-    <div class="sub-upload active">
-      <input type="file" id="oneclick-reference" accept="video/*,.mp4,.mov,.mkv" hidden />
-      <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
-      <span class="picked" id="oneclick-reference-name">未选择</span>
+    <div class="oneclick-reference-row">
+      <div class="sub-upload active oneclick-reference-upload">
+        <input type="file" id="oneclick-reference" accept="video/*,.mp4,.mov,.mkv" hidden />
+        <button class="ghost" type="button" id="oneclick-pick">选择参考视频</button>
+        <span class="picked" id="oneclick-reference-name">未选择</span>
+      </div>
+      <label class="oneclick-reference-audio" for="oneclick-use-reference-audio">
+        <input type="checkbox" id="oneclick-use-reference-audio" />
+        <span><strong>掺入参考视频音乐</strong><small>默认关闭</small></span>
+      </label>
     </div>
 
     <div class="oneclick-music">
-      <div class="oneclick-music-title">背景音乐</div>
-      <div class="options">
-        <label class="option checked">
-          <input type="radio" name="oneclick-music-mode" value="reference" checked />
-          <span><strong>使用参考视频的音乐</strong><span>从参考视频中提取音乐并混入成片</span></span>
-        </label>
-        <label class="option">
-          <input type="radio" name="oneclick-music-mode" value="none" />
-          <span><strong>不添加背景音乐</strong><span>保留游戏原声</span></span>
-        </label>
-        <label class="option">
-          <input type="radio" name="oneclick-music-mode" value="custom" />
-          <span><strong>使用我自己的音乐</strong><span>上传 MP3、M4A 或 WAV 文件</span></span>
-        </label>
-      </div>
-      <div class="sub-upload" id="oneclick-music-box">
+      <div class="oneclick-music-title">自定义音乐（可选）</div>
+      <div class="sub-upload active" id="oneclick-music-box">
         <input type="file" id="oneclick-music" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" hidden />
         <button class="ghost" type="button" id="oneclick-music-pick">选择音乐文件</button>
         <span class="picked" id="oneclick-music-name">未选择</span>
+        <button class="ghost oneclick-music-remove" type="button" id="oneclick-music-remove" hidden>移除</button>
       </div>
+      <p class="muted small" id="oneclick-music-status">默认保留游戏原声；开启上方开关才会提取参考视频音乐。</p>
     </div>
 
     <button class="primary oneclick-run" id="oneclick-run" type="button" disabled>一键精剪</button>
@@ -529,6 +523,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=oneclick-audio-choice-v3"></script>
+<script src="/app.js?v=kill-roi-audio-optin-v4"></script>
 </body>
 </html>

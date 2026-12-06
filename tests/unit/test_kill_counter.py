@@ -10,6 +10,7 @@ from kingclip.kill_counter import (
     KillCounterScan,
     KillMoment,
     KillRect,
+    default_kill_rect,
     diff_counts,
     load_moments,
     moments_to_events,
@@ -40,6 +41,21 @@ def test_default_kill_rect_targets_the_personal_counter_digit():
         int(1920 * (rect.x + rect.w)),
         int(1080 * (rect.y + rect.h)),
     ) == (1448, 128, 1486, 170)
+
+
+def test_default_kill_rect_anchors_to_right_edge_on_wide_mobile_capture():
+    rect = default_kill_rect(2400, 1080)
+    assert rect.pixel_bounds(2400, 1080) == (1928, 128, 38, 42)
+
+
+def test_default_kill_rect_scales_with_height_on_1440p_capture():
+    rect = default_kill_rect(2560, 1440)
+    assert rect.pixel_bounds(2560, 1440) == (1931, 171, 51, 56)
+
+
+def test_default_kill_rect_rejects_portrait_video_instead_of_guessing():
+    with pytest.raises(KillCounterError, match="需要横屏"):
+        default_kill_rect(1080, 1920)
 
 
 def test_diff_counts_empty():
@@ -90,6 +106,14 @@ def test_diff_counts_single_increment_has_no_uncertainty_interval():
 def test_diff_counts_ignores_huge_jump():
     moments = diff_counts([(0.0, 2), (1.0, 9), (2.0, 3), (2.25, 3)])
     assert [m.timestamp for m in moments] == [2.0]
+
+
+def test_diff_counts_keeps_five_kill_jump_as_uncertain_event():
+    moments = diff_counts([(0.0, 2), (0.25, 7), (0.5, 7)])
+    assert len(moments) == 1
+    assert moments[0].count == 7
+    assert moments[0].change_count == 5
+    assert moments[0].needs_review is True
 
 
 def test_kill_rect_crop_bounds():

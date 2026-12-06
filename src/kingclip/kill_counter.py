@@ -53,14 +53,35 @@ from kingclip.ocr.engine import RapidOcrEngine
 from kingclip.video.probe import VideoMeta
 from kingclip.video.sampler import iter_frames
 
-# 小剑右边那个击杀数（归一化到 1920x1080）
+# 基准框来自 1920x1080 横屏录屏；默认框按画面高度缩放，并固定距右边缘的距离。
+# 不能按整张画面的宽度同比例缩放：手机 20:9/21:9 录屏会把 HUD 框横向移偏。
 DEFAULT_KILL_RECT = (1448 / 1920, 128 / 1080, 38 / 1920, 42 / 1080)
+DEFAULT_KILL_RECT_RIGHT_MARGIN = (1920 - 1486) / 1080
 UPSCALE = 10
-MAX_JUMP = 3  # 一次最多连续 +3（团战里三杀），超过判误读
+MAX_JUMP = 5  # 允许一次采样间隔内最多 +5；多连杀仍标记为不确定区间，避免直接漏掉
 
 
 class KillCounterError(RuntimeError):
     """击杀计数读不出来或整段没有变化。"""
+
+
+def default_kill_rect(width: int, height: int) -> "KillRect":
+    """按横屏画面高度缩放，并保持 HUD 框距右边缘的距离。
+
+    1920x1080 基准 ROI 为 x=1448..1486、y=128..170。
+    竖屏素材不猜测 HUD 位置，直接报错，避免 OCR 在错误区域读出假数字。
+    """
+    if width <= height:
+        raise KillCounterError(
+            f"检测到竖屏素材（{width}×{height}）。个人击杀数自动识别目前需要横屏游戏画面；"
+            "请上传横屏原始录屏，避免把其他区域的数字误当成击杀数。"
+        )
+    scale = height / 1080.0
+    x_px = int(round(width - 472 * scale))
+    y_px = int(round(128 * scale))
+    w_px = max(1, int(round(38 * scale)))
+    h_px = max(1, int(round(42 * scale)))
+    return KillRect(x_px / width, y_px / height, w_px / width, h_px / height)
 
 
 @dataclass(frozen=True)
@@ -263,8 +284,8 @@ def scan_kill_counter(
     """
     ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
     ocr.warmup()
-    box = rect or KillRect(*DEFAULT_KILL_RECT)
     width, height = meta.display_size
+    box = rect or default_kill_rect(width, height)
     crop_rect = box.pixel_bounds(width, height)
     frames = 0
     reads = 0

@@ -322,7 +322,7 @@ def one_click_refine(
     kill_pre: float = 3.0,
     kill_post: float = 3.0,
     config_path: str | None = None,
-    music_mode: str = "reference",
+    music_mode: str = "none",
     music_path: str | Path | None = None,
     use_reference_audio: bool | None = None,
     stage_callback: Callable[[str, str], None] | None = None,
