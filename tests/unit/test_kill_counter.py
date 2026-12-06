@@ -214,8 +214,9 @@ def test_scan_zero_baseline_then_increment_records_kill(monkeypatch):
 
 
 def test_scan_uses_roi_change_gate_and_periodic_ocr_heartbeat(monkeypatch):
-    from kingclip import kill_counter as kc
     import numpy as np
+
+    from kingclip import kill_counter as kc
 
     class _F:
         def __init__(self, index):
