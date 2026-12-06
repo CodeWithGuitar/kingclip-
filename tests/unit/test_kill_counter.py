@@ -228,7 +228,7 @@ def test_scan_uses_roi_change_gate_and_periodic_ocr_heartbeat(monkeypatch):
         def warmup(self):
             pass
 
-    values = iter([0, 1, 1, 1, 1, 1])
+    values = iter([0, 0, 1, 1, 1, 1, 1])
     calls = []
 
     def fake_read(engine, image, rect):
