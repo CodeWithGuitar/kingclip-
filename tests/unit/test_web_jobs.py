@@ -103,3 +103,45 @@ def test_completed_job_and_result_survive_manager_restart(tmp_path: Path):
         assert restored.get_by_submission_key("completed-submission") is recovered
     finally:
         restored.shutdown()
+
+
+
+def test_personal_kill_windows_are_not_merged_when_they_overlap(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kingclip.config import ClipConfig
+    from kingclip.kill_counter import KillCounterScan, KillMoment, KillRect
+
+    source = tmp_path / "gameplay.mp4"
+    source.write_bytes(b"placeholder")
+    meta = SimpleNamespace(duration_sec=60.0)
+    scan = KillCounterScan(
+        rect=KillRect(0.75, 0.12, 0.02, 0.04),
+        moments=[KillMoment(10.0, 1), KillMoment(12.0, 2)],
+        frames=240,
+        reads=240,
+        ocr_calls=240,
+    )
+    monkeypatch.setattr("kingclip.video.probe.probe", lambda _path: meta)
+    monkeypatch.setattr("kingclip.kill_counter.scan_kill_counter", lambda _meta: scan)
+
+    manager = JobManager(tmp_path / "jobs")
+    try:
+        job = Job(
+            id="c1c2c3c4c5c6",
+            anchor="kills",
+            kill_pre=3.0,
+            kill_post=3.0,
+            work_dir=tmp_path / "jobs" / "c1c2c3c4c5c6",
+        )
+        plans, returned_meta = manager._plans_for(
+            job, source, SimpleNamespace(clip=ClipConfig()), tmp_path / "work"
+        )
+        assert returned_meta is meta
+        assert len(plans) == 2
+        assert [(round(plan.start, 2), round(plan.end, 2)) for plan in plans] == [
+            (7.0, 13.0),
+            (9.0, 15.0),
+        ]
+    finally:
+        manager.shutdown()

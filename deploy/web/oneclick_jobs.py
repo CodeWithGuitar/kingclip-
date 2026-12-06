@@ -77,6 +77,9 @@ class OneClickJob:
     kill_post: float = 3.0
     videos: list[str] = field(default_factory=list)
     reference_name: str = ""
+    music_mode: str = "reference"
+    music_name: str = ""
+    music_path: str = ""
     total_bytes: int = 0
     result: dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
@@ -98,6 +101,8 @@ class OneClickJob:
             "kill_post": self.kill_post,
             "videos": self.videos,
             "reference": self.reference_name,
+            "music_mode": self.music_mode,
+            "music_name": self.music_name,
             "total_bytes": self.total_bytes,
             "result": self.result,
             "created_at": round(self.created_at, 3),
@@ -138,6 +143,9 @@ class OneClickManager:
                 kill_post     REAL NOT NULL DEFAULT 3.0,
                 videos        TEXT NOT NULL DEFAULT '[]',
                 reference     TEXT NOT NULL DEFAULT '',
+                music_mode    TEXT NOT NULL DEFAULT 'reference',
+                music_name    TEXT NOT NULL DEFAULT '',
+                music_path    TEXT NOT NULL DEFAULT '',
                 total_bytes   INTEGER NOT NULL DEFAULT 0,
                 result        TEXT NOT NULL DEFAULT '{}',
                 work_dir      TEXT NOT NULL DEFAULT '',
@@ -147,6 +155,16 @@ class OneClickManager:
             )
             """
         )
+        # SQLite 的 CREATE TABLE IF NOT EXISTS 不会给旧表追加列；启动时做向前兼容迁移。
+        columns = {str(row["name"]) for row in self.db.query("PRAGMA table_info(oneclick_jobs)")}
+        migrations = {
+            "music_mode": "TEXT NOT NULL DEFAULT 'reference'",
+            "music_name": "TEXT NOT NULL DEFAULT ''",
+            "music_path": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, definition in migrations.items():
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE oneclick_jobs ADD COLUMN {column} {definition}")
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_oneclick_user ON oneclick_jobs(user_id, created_at DESC)"
         )
@@ -155,17 +173,19 @@ class OneClickManager:
     def _persist(self, job: OneClickJob) -> None:
         self.db.execute(
             "INSERT INTO oneclick_jobs(id,user_id,status,stage,progress,message,error,"
-            "anchor,kill_pre,kill_post,videos,reference,total_bytes,result,work_dir,"
-            "submission_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "anchor,kill_pre,kill_post,videos,reference,music_mode,music_name,music_path,"
+            "total_bytes,result,work_dir,submission_key,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET status=excluded.status, stage=excluded.stage, "
             "progress=excluded.progress, message=excluded.message, error=excluded.error, "
-            "result=excluded.result, updated_at=excluded.updated_at",
+            "music_mode=excluded.music_mode, music_name=excluded.music_name, "
+            "music_path=excluded.music_path, result=excluded.result, updated_at=excluded.updated_at",
             (
                 job.id, job.user_id, job.status, job.stage, float(job.progress),
                 job.message, job.error, job.anchor, job.kill_pre, job.kill_post,
                 json.dumps(job.videos, ensure_ascii=False),
-                job.reference_name, int(job.total_bytes),
-                json.dumps(job.result, ensure_ascii=False),
+                job.reference_name, job.music_mode, job.music_name, job.music_path,
+                int(job.total_bytes), json.dumps(job.result, ensure_ascii=False),
                 job.work_dir, job.submission_key, job.created_at, job.updated_at,
             ),
         )
@@ -184,6 +204,9 @@ class OneClickManager:
             kill_post=float(row["kill_post"]),
             videos=json.loads(row["videos"] or "[]"),
             reference_name=row["reference"],
+            music_mode=str(row["music_mode"] or "reference"),
+            music_name=str(row["music_name"] or ""),
+            music_path=str(row["music_path"] or ""),
             total_bytes=int(row["total_bytes"]),
             result=json.loads(row["result"] or "{}"),
             created_at=float(row["created_at"]),
@@ -216,6 +239,9 @@ class OneClickManager:
         anchor: str,
         kill_pre: float,
         kill_post: float,
+        music_mode: str = "reference",
+        music_path: Path | None = None,
+        music_name: str = "",
         submission_key: str = "",
         total_bytes: int = 0,
         job_id: str | None = None,
@@ -242,6 +268,9 @@ class OneClickManager:
             kill_post=kill_post,
             videos=[p.name for p in video_paths],
             reference_name=reference_path.name,
+            music_mode=music_mode,
+            music_name=music_name or (music_path.name if music_path else ""),
+            music_path=str(music_path) if music_path else "",
             total_bytes=total_bytes,
             submission_key=submission_key,
             work_dir=str(work_dir),
@@ -324,6 +353,8 @@ class OneClickManager:
                 anchor=job.anchor,
                 kill_pre=job.kill_pre,
                 kill_post=job.kill_post,
+                music_mode=job.music_mode,
+                music_path=Path(job.music_path) if job.music_path else None,
                 stage_callback=on_stage,
             )
             self._stage(job, "verify", "正在校验成片")

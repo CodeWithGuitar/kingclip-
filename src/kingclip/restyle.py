@@ -97,15 +97,20 @@ def build_spans(
     pre: float = 4.0,
     post: float = 3.0,
     min_span: float = 0.5,
+    merge_overlaps: bool = True,
 ) -> list[SourceSpan]:
-    """把事件窗口展开成素材带。重叠窗口合并，避免同一段画面被切两次。"""
+    """把事件窗口展开成素材带。
+
+    merge_overlaps=True 时合并重叠窗口；个人击杀计数路线可设 False，
+    保证每次计数增长都有自己独立的前后片段。
+    """
     spans: list[SourceSpan] = []
     for event in sorted(events, key=lambda e: e.timestamp):
         start = max(0.0, event.timestamp - pre)
         end = min(duration, event.timestamp + post)
         if end - start < min_span:
             continue
-        if spans and start <= spans[-1].end:
+        if merge_overlaps and spans and start <= spans[-1].end:
             last = spans[-1]
             spans[-1] = SourceSpan(video=video, start=last.start, end=max(last.end, end))
         else:

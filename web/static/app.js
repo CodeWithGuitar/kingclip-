@@ -11,6 +11,10 @@ const state = {
   jobId: null,
   timer: null,
   anchor: "kills",
+  oneClickMusicMode: "reference",
+  oneClickMusicFile: null,
+  oneClickSubmissionKey: "",
+  oneClickSubmissionFingerprint: "",
   inFlight: false,
   pollDelay: 700,
   pollErrors: 0,
@@ -126,6 +130,19 @@ document.querySelectorAll('input[name="anchor-mode"]').forEach((radio) => {
     state.anchor = radio.value;
     // 播报文字是按事件类型算前后摇的，左右时长对它无意义
     $("span-row").classList.toggle("hidden", state.anchor === "broadcast");
+  });
+});
+
+document.querySelectorAll('input[name="oneclick-music-mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    state.oneClickMusicMode = radio.value;
+    $("oneclick-music-box").classList.toggle("active", state.oneClickMusicMode === "custom");
+    $("oneclick-status").textContent = state.oneClickMusicMode === "reference"
+      ? "将使用参考视频中的音乐。"
+      : state.oneClickMusicMode === "custom"
+        ? "请选择你自己的背景音乐。"
+        : "本次不添加背景音乐。";
+    syncOneClickButton();
   });
 });
 
@@ -1861,7 +1878,8 @@ const oneClickRun = $("oneclick-run");
 function syncOneClickButton() {
   const hasReference = Boolean(oneClickInput.files?.length);
   const hasVideos = state.videos.length > 0;
-  oneClickRun.disabled = !hasReference || !hasVideos || Boolean(state.oneClickJobId);
+  const hasCustomMusic = state.oneClickMusicMode !== "custom" || Boolean(state.oneClickMusicFile);
+  oneClickRun.disabled = !hasReference || !hasVideos || !hasCustomMusic || Boolean(state.oneClickJobId);
 }
 
 oneClickInput.addEventListener("change", () => {
@@ -1876,6 +1894,14 @@ oneClickInput.addEventListener("change", () => {
 });
 
 $("oneclick-pick").addEventListener("click", () => oneClickInput.click());
+$("oneclick-music-pick").addEventListener("click", () => $("oneclick-music").click());
+$("oneclick-music").addEventListener("change", (event) => {
+  state.oneClickMusicFile = event.target.files?.[0] || null;
+  $("oneclick-music-name").textContent = state.oneClickMusicFile
+    ? `${state.oneClickMusicFile.name} · ${fmtSize(state.oneClickMusicFile.size)}`
+    : "未选择";
+  syncOneClickButton();
+});
 
 /** 用 XMLHttpRequest 上传，这样才能拿到真实的字节级进度。 */
 function uploadOneClick(form, onProgress) {
@@ -1958,6 +1984,8 @@ async function pollOneClick(jobId) {
     renderOneClickProgress(job);
     if (job.status === "done") {
       state.oneClickJobId = null;
+      state.oneClickSubmissionKey = "";
+      state.oneClickSubmissionFingerprint = "";
       syncOneClickButton();
       renderOneClickResult(job.result || {});
       $("oneclick-progress").classList.add("hidden");
@@ -1965,6 +1993,8 @@ async function pollOneClick(jobId) {
     }
     if (job.status === "failed") {
       state.oneClickJobId = null;
+      state.oneClickSubmissionKey = "";
+      state.oneClickSubmissionFingerprint = "";
       syncOneClickButton();
       $("oneclick-status").textContent = `一键精剪失败：${job.error || "未知原因"}`;
       $("oneclick-progress").classList.add("hidden");
@@ -1989,23 +2019,41 @@ oneClickRun.addEventListener("click", async () => {
   $("oneclick-progress-bar").style.width = "0%";
   $("oneclick-stage").textContent = "正在上传";
 
-  const form = new FormData();
-  state.videos.forEach((file) => form.append("videos", file));
-  form.append("reference", reference);
-  form.append("anchor", state.anchor);
-  form.append("kill_pre", $("kill-pre").value || "3");
-  form.append("kill_post", $("kill-post").value || "3");
+  if (state.oneClickMusicMode === "custom" && !state.oneClickMusicFile) {
+    status.textContent = "请先选择自定义背景音乐。";
+    oneClickRun.disabled = false;
+    return;
+  }
+  const videoCount = state.videos.length;
+  const musicFile = state.oneClickMusicMode === "custom" ? state.oneClickMusicFile : null;
+  const uploadFiles = [...state.videos, reference, ...(musicFile ? [musicFile] : [])];
+  const fingerprint = JSON.stringify({
+    videos: state.videos.map((file) => [file.name, file.size, file.lastModified]),
+    reference: [reference.name, reference.size, reference.lastModified],
+    musicMode: state.oneClickMusicMode,
+    music: musicFile ? [musicFile.name, musicFile.size, musicFile.lastModified] : [],
+    anchor: state.anchor,
+    pre: $("kill-pre").value,
+    post: $("kill-post").value,
+  });
+  if (!state.oneClickSubmissionKey || fingerprint !== state.oneClickSubmissionFingerprint) {
+    state.oneClickSubmissionFingerprint = fingerprint;
+    state.oneClickSubmissionKey = window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
 
   let uploadPhase = true;
   try {
     let job;
-    const totalBytes = state.videos.reduce((sum, file) => sum + file.size, 0) + reference.size;
-    const files = [...state.videos, reference];
+    const totalBytes = uploadFiles.reduce((sum, file) => sum + file.size, 0);
     const sessions = [];
     let completedBytes = 0;
-    for (let index = 0; index < files.length; index += 1) {
-      const file = files[index];
-      const label = index < files.length - 1 ? "录屏 " + (index + 1) : "参考视频";
+    for (let index = 0; index < uploadFiles.length; index += 1) {
+      const file = uploadFiles[index];
+      const label = index < videoCount
+        ? "录屏 " + (index + 1)
+        : index === videoCount ? "参考视频" : "背景音乐";
       $("oneclick-stage").textContent = "正在上传" + label;
       const sessionId = await chunkUploadFile(file, {
         onProgress: (uploadedBytes) => {
@@ -2023,14 +2071,13 @@ oneClickRun.addEventListener("click", async () => {
     $("oneclick-stage").textContent = "上传完成，正在提交任务…";
 
     const requestBody = new FormData();
-    requestBody.append("video_sessions", sessions.slice(0, -1).join(","));
-    requestBody.append("reference_session", sessions[sessions.length - 1]);
+    requestBody.append("video_sessions", sessions.slice(0, videoCount).join(","));
+    requestBody.append("reference_session", sessions[videoCount]);
+    requestBody.append("music_mode", state.oneClickMusicMode);
+    if (musicFile) requestBody.append("music_session", sessions[videoCount + 1]);
     requestBody.append("anchor", state.anchor);
     requestBody.append("kill_pre", $("kill-pre").value || "3");
     requestBody.append("kill_post", $("kill-post").value || "3");
-    state.oneClickSubmissionKey ||= window.crypto?.randomUUID
-      ? window.crypto.randomUUID()
-      : Date.now() + "-" + Math.random().toString(16).slice(2);
     uploadPhase = false;
     const resp = await fetch("/api/oneclick", {
       method: "POST",

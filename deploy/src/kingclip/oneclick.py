@@ -41,6 +41,7 @@ from kingclip.refstyle import (
 )
 from kingclip.restyle import (
     RestyleError,
+    Slice,
     build_spans,
     reference_durations,
     slice_by_durations,
@@ -110,6 +111,43 @@ def extract_reference_audio(reference: Path, out_audio: Path) -> Path | None:
     return out_audio
 
 
+
+def mix_background_audio(video: Path, music: Path, output: Path, duration: float) -> bool:
+    """把背景音乐铺满成片长度，同时保留适量游戏原声。"""
+    if duration <= 0 or not _has_audio_stream(music):
+        return False
+    output.parent.mkdir(parents=True, exist_ok=True)
+    duration_arg = f"{duration:.3f}"
+    if _has_audio_stream(video):
+        graph = (
+            f"[0:a:0]volume=0.35,aresample=44100,apad,"
+            f"atrim=duration={duration_arg},asetpts=PTS-STARTPTS[game];"
+            f"[1:a:0]volume=0.60,aresample=44100,"
+            f"atrim=duration={duration_arg},asetpts=PTS-STARTPTS[bgm];"
+            "[game][bgm]amix=inputs=2:duration=first:dropout_transition=2[a]"
+        )
+    else:
+        graph = (
+            f"[1:a:0]volume=0.85,aresample=44100,"
+            f"atrim=duration={duration_arg},asetpts=PTS-STARTPTS[a]"
+        )
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-i", str(video),
+        "-stream_loop", "-1", "-i", str(music),
+        "-filter_complex", graph,
+        "-map", "0:v:0", "-map", "[a]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-t", duration_arg, "-movflags", "+faststart",
+        str(output),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and output.exists() and output.stat().st_size > 0
+
+
 def _find_spans(
     source: Path,
     anchor: str,
@@ -158,7 +196,23 @@ def _find_spans(
             f"（计数 {scan.moments[0].count}→{scan.moments[-1].count}，"
             f"读取率 {scan.read_ratio:.0%}）"
         )
-        return build_spans(source, meta.duration_sec, events, pre=kill_pre, post=kill_post), detail
+        spans = build_spans(
+            source, meta.duration_sec, events,
+            pre=kill_pre, post=kill_post, merge_overlaps=False,
+        )
+        changes = ", ".join(f"{moment.timestamp:.2f}s" for moment in scan.moments[:20])
+        if len(scan.moments) > 20:
+            changes += f" 等（共 {len(scan.moments)} 次）"
+        windows = ", ".join(f"{span.start:.2f}-{span.end:.2f}s" for span in spans[:20])
+        if len(spans) > 20:
+            windows += f" 等（共 {len(spans)} 段）"
+        detail = (
+            f"个人击杀计数：{len(events)} 次变化"
+            f"（计数 {scan.moments[0].count}→{scan.moments[-1].count}，"
+            f"OCR读取率 {scan.read_ratio:.0%}，采样 {scan.frames} 帧）；"
+            f"变化时刻：{changes}；实际剪辑窗口：{windows}"
+        )
+        return spans, detail
 
     # broadcast：击杀播报文字
     try:
@@ -173,6 +227,19 @@ def _find_spans(
         )
     detail = f"击杀播报文字：{len(result.events)} 个事件"
     return build_spans(source, meta.duration_sec, result.events, pre=kill_pre, post=kill_post), detail
+
+
+def _slices_for_anchor(spans, anchor: str, durations: list[float]) -> list[Slice]:
+    """击杀计数必须保留每个真实事件窗口；播报模式才按参考镜头时长重切。"""
+    if anchor == "kills":
+        return [
+            Slice(video=span.video, start=float(span.start), duration=float(span.duration))
+            for span in spans
+            if span.duration > 0
+        ]
+    if anchor == "broadcast":
+        return slice_by_durations(spans, durations)
+    raise OneClickError(f"未知的识别方式: {anchor}")
 
 
 def _plan_transitions(style, output_clip_count: int) -> list[str]:
@@ -255,7 +322,9 @@ def one_click_refine(
     kill_pre: float = 3.0,
     kill_post: float = 3.0,
     config_path: str | None = None,
-    use_reference_audio: bool = True,
+    music_mode: str = "reference",
+    music_path: str | Path | None = None,
+    use_reference_audio: bool | None = None,
     stage_callback: Callable[[str, str], None] | None = None,
 ) -> OneClickResult:
     """一键精剪：参考视频决定风格，原始素材决定内容。
@@ -317,24 +386,27 @@ def one_click_refine(
         notes.append("部分素材未识别成功：" + "；".join(failures))
     notes.append("识别方式：" + "；".join(anchor_details))
 
-    # 3) 按参考节奏切片
-    report("select", "正在按参考节奏选择片段")
-
-    # 复用 analyze_reference 已经做过的分析，避免对参考视频重复抽帧和算 BPM。
-    # analyze_reference 内部已调用 analyze_style，这里直接用它的结果。
+    # 3) 选段：击杀计数模式严格保留每次计数变化对应的前后窗口。
+    # 参考视频只决定视觉风格/转场，不允许再把击杀窗口切碎或重新排序。
+    report("select", "正在按个人击杀窗口整理片段" if anchor == "kills" else "正在按参考节奏选择片段")
     profile = style.profile
     if profile is None:
         raise OneClickError("参考视频分析结果不完整")
-    durations = reference_durations(profile, skip_tail=True)
-    if not durations:
+    durations = reference_durations(profile, skip_tail=True) if anchor == "broadcast" else []
+    if anchor == "broadcast" and not durations:
         raise OneClickError("参考视频太短，提取不到可复用的镜头节奏")
-
     try:
-        slices = slice_by_durations(spans, durations)
+        slices = _slices_for_anchor(spans, anchor, durations)
     except RestyleError as exc:
         raise OneClickError(f"按参考节奏切片失败: {exc}") from exc
     if not slices:
-        raise OneClickError("素材可用时长不足以匹配参考视频的节奏")
+        raise OneClickError("没有可用的击杀窗口，请检查个人击杀计数是否真正发生变化")
+    if anchor == "kills":
+        notes.append(
+            f"个人击杀计数模式：保留 {len(slices)} 个独立片段窗口，"
+            f"每个窗口按前 {kill_pre:g} 秒、后 {kill_post:g} 秒截取；"
+            "未使用参考视频镜头时长重新切分。"
+        )
 
     # 4) 套用识别出的滤镜与转场
     # 滤镜：置信度不够就退回原片，不硬套一个可能错的。
@@ -398,42 +470,41 @@ def one_click_refine(
     except Exception as exc:  # noqa: BLE001
         raise OneClickError(f"渲染失败: {exc}") from exc
 
-    # 6) 混入参考音轨（可选）
-    report("mix", "正在混入参考音乐")
-    if use_reference_audio:
+    # 6) 按用户选择混入背景音乐：参考视频 / 自定义文件 / 不添加。
+    if use_reference_audio is not None:
+        # 向后兼容旧调用方；新界面统一传 music_mode。
+        music_mode = "reference" if use_reference_audio else "none"
+    if music_mode not in ("reference", "custom", "none"):
+        raise OneClickError("未知的背景音乐选择")
+    if music_mode == "custom" and music_path is None:
+        raise OneClickError("你选择了自定义音乐，但没有上传音乐文件")
+
+    audio: Path | None = None
+    music_label = ""
+    if music_mode == "reference":
+        report("mix", "正在提取参考视频音乐")
         audio = extract_reference_audio(reference_path, work / "reference_audio.m4a")
+        music_label = "参考视频音乐"
         if audio is None:
-            notes.append("参考视频没有可用音轨，成片只保留游戏原声。")
+            notes.append("参考视频没有可用音轨，成片保留游戏原声。")
+    elif music_mode == "custom":
+        audio = Path(music_path).resolve()
+        music_label = "自定义音乐"
+        if not audio.is_file() or not _has_audio_stream(audio):
+            raise OneClickError("自定义音乐文件无法读取，请换一个 MP3、M4A 或 WAV 文件。")
+    else:
+        notes.append("按你的选择，本次不添加背景音乐。")
+
+    if audio is not None:
+        report("mix", f"正在混入{music_label}")
+        mixed = work / "oneclick_mixed.mp4"
+        if mix_background_audio(final, audio, mixed, rendered.duration):
+            final = mixed
+            notes.append(f"已混入{music_label}。")
+        elif music_mode == "custom":
+            raise OneClickError("自定义音乐混入失败，请换一个音频文件后重试。")
         else:
-            mixed = work / "oneclick_mixed.mp4"
-            # 成片可能本身就没有音轨（有些游戏录屏是静音的），
-            # 这时 [0:a] 会让整条混音命令失败，必须先探测。
-            has_game_audio = _has_audio_stream(final)
-            if has_game_audio:
-                graph = (
-                    "[0:a]volume=0.35[game];[1:a]volume=0.60[ref];"
-                    "[game][ref]amix=inputs=2:duration=first[a]"
-                )
-                map_audio = "[a]"
-            else:
-                graph = "[1:a]volume=0.85[a]"
-                map_audio = "[a]"
-                notes.append("原始录屏没有音轨，成片只使用参考视频的音乐。")
-            cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-i", str(final), "-i", str(audio),
-                "-filter_complex", graph,
-                "-map", "0:v", "-map", map_audio,
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-shortest", "-movflags", "+faststart",
-                str(mixed),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=900)
-            if proc.returncode == 0 and mixed.exists() and mixed.stat().st_size > 0:
-                final = mixed
-                notes.append("已混入参考视频的音乐。")
-            else:
-                notes.append("混入参考音乐失败，成片只保留游戏原声。")
+            notes.append("参考视频音乐混入失败，成片保留游戏原声。")
 
     if not _has_audio_stream(final):
         # 没有音轨的 MP4 在部分手机播放器上会出问题。

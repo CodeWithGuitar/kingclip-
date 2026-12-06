@@ -51,6 +51,83 @@ def client(tmp_path):
     app.state.oneclick.shutdown()
 
 
+def test_custom_music_upload_is_saved_on_oneclick_job(client, tiny_video, tmp_path):
+    music = tmp_path / "custom.wav"
+    subprocess.run(
+        [
+            FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-c:a", "pcm_s16le", str(music),
+        ],
+        check=True,
+        timeout=120,
+    )
+    with tiny_video.open("rb") as video_fh, tiny_video.open("rb") as reference_fh, music.open("rb") as music_fh:
+        response = client.post(
+            "/api/oneclick",
+            files={
+                "videos": ("tiny.mp4", video_fh, "video/mp4"),
+                "reference": ("reference.mp4", reference_fh, "video/mp4"),
+                "music": ("custom.wav", music_fh, "audio/wav"),
+            },
+            data={"anchor": "kills", "music_mode": "custom"},
+        )
+    assert response.status_code == 202, response.text
+    job = response.json()
+    assert job["music_mode"] == "custom"
+    assert job["music_name"] == "custom.wav"
+
+
+def test_oneclick_can_explicitly_disable_background_music(client, tiny_video):
+    with tiny_video.open("rb") as video_fh, tiny_video.open("rb") as reference_fh:
+        response = client.post(
+            "/api/oneclick",
+            files={
+                "videos": ("tiny.mp4", video_fh, "video/mp4"),
+                "reference": ("reference.mp4", reference_fh, "video/mp4"),
+            },
+            data={"anchor": "kills", "music_mode": "none"},
+        )
+    assert response.status_code == 202, response.text
+    assert response.json()["music_mode"] == "none"
+
+
+def test_oneclick_manager_migrates_existing_database_schema(tmp_path):
+    db_path = tmp_path / "legacy.db"
+    db = Database(db_path)
+    db.execute(
+        """
+        CREATE TABLE oneclick_jobs (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            stage TEXT NOT NULL DEFAULT 'queued',
+            progress REAL NOT NULL DEFAULT 0,
+            message TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            anchor TEXT NOT NULL DEFAULT 'kills',
+            kill_pre REAL NOT NULL DEFAULT 3.0,
+            kill_post REAL NOT NULL DEFAULT 3.0,
+            videos TEXT NOT NULL DEFAULT '[]',
+            reference TEXT NOT NULL DEFAULT '',
+            total_bytes INTEGER NOT NULL DEFAULT 0,
+            result TEXT NOT NULL DEFAULT '{}',
+            work_dir TEXT NOT NULL DEFAULT '',
+            submission_key TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    manager = OneClickManager(db, tmp_path / "legacy-jobs")
+    try:
+        columns = {row["name"] for row in db.query("PRAGMA table_info(oneclick_jobs)")}
+        assert {"music_mode", "music_name", "music_path"} <= columns
+    finally:
+        manager.shutdown()
+        db.close()
+
+
 def test_submit_returns_immediately_with_job_id(client, tiny_video):
     """关键：提交必须在秒级返回，不能同步等渲染完成。"""
     with tiny_video.open("rb") as fh:

@@ -60,6 +60,14 @@ def test_build_spans_keeps_separate_windows():
     assert len(spans) == 2
 
 
+def test_build_spans_can_keep_one_window_per_kill_even_when_overlapping():
+    spans = build_spans(
+        V, 100.0, [ev(20.0), ev(23.0)],
+        pre=3.0, post=3.0, merge_overlaps=False,
+    )
+    assert [(span.start, span.end) for span in spans] == [(17.0, 23.0), (20.0, 26.0)]
+
+
 def test_build_spans_drops_too_short():
     spans = build_spans(V, 100.0, [ev(0.1)], pre=0.05, post=0.05, min_span=0.5)
     assert spans == []

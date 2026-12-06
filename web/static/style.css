@@ -1137,6 +1137,15 @@ body.prototype-mode footer { padding-bottom: 32px; }
 .oneclick-card { border-color: #5a4a2a; }
 .oneclick-lead { margin: 0 0 12px; color: #a8b2c0; font-size: 13px; line-height: 1.7; }
 .oneclick-lead strong { color: var(--gold); font-weight: 600; }
+.oneclick-music { display: grid; gap: 8px; margin-top: 14px; }
+.oneclick-music-title { color: var(--text); font-size: 13px; font-weight: 650; }
+.oneclick-music .options { grid-template-columns: 1fr; }
+.oneclick-music .option { align-items: center; min-width: 0; padding: 10px 12px; }
+.oneclick-music .option > span { display: grid; gap: 3px; min-width: 0; }
+.oneclick-music .option strong { font-size: 13px; }
+.oneclick-music .option span span { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.oneclick-music .sub-upload { margin-top: 2px; }
+.oneclick-music .picked { min-width: 0; overflow-wrap: anywhere; }
 .oneclick-run { width: 100%; min-height: 48px; margin-top: 10px; font-weight: 700; }
 .oneclick-run:disabled { opacity: .45; }
 .oneclick-result { display: grid; gap: 10px; margin-top: 12px; }

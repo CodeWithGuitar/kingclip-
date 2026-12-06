@@ -210,8 +210,11 @@ def create_app(web_root: Path | None = None) -> FastAPI:
         request: Request,
         videos: list[UploadFile] = File(default=[]),
         reference: UploadFile | None = File(None),
+        music: UploadFile | None = File(None),
         video_sessions: str = Form(""),
         reference_session: str = Form(""),
+        music_session: str = Form(""),
+        music_mode: str = Form("reference"),
         anchor: str = Form("kills"),
         kill_pre: float = Form(3.0),
         kill_post: float = Form(3.0),
@@ -229,6 +232,16 @@ def create_app(web_root: Path | None = None) -> FastAPI:
             raise HTTPException(400, f"未知的识别方式: {anchor}")
         if kill_pre < 0 or kill_post < 0 or kill_pre + kill_post <= 0:
             raise HTTPException(400, "左右时长必须大于 0")
+        if music_mode not in ("reference", "custom", "none"):
+            raise HTTPException(400, "背景音乐选择不正确")
+        music_session = (music_session or "").strip()
+        has_direct_music = music is not None and bool(music.filename)
+        if has_direct_music and music_session:
+            raise HTTPException(400, "自定义音乐只需上传一次")
+        if music_mode == "custom" and not (has_direct_music or music_session):
+            raise HTTPException(400, "请选择要使用的自定义音乐")
+        if music_mode != "custom" and (has_direct_music or music_session):
+            raise HTTPException(400, "当前音乐模式不接受自定义音乐文件")
 
         # 两种入参：直接 multipart，或先分片上传再传会话 ID
         session_ids = [s for s in (video_sessions or "").split(",") if s.strip()]
@@ -273,6 +286,20 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 reference_path = attach_upload_session(
                     reference_session, user.id, batch, budget, prefix="reference_"
                 )
+
+            music_path = None
+            if music_mode == "custom":
+                if has_direct_music:
+                    music_path = await _save_upload(
+                        music, batch, AUDIO_SUFFIXES, budget=budget
+                    )
+                else:
+                    music_path = attach_upload_session(
+                        music_session, user.id, batch, budget, prefix="music_"
+                    )
+                if music_path.suffix.lower() not in AUDIO_SUFFIXES:
+                    raise HTTPException(400, "自定义音乐格式不支持，请使用 MP3、M4A、AAC、WAV、FLAC 或 OGG")
+
             total_bytes = budget[0]
 
             job = oneclick_manager.submit(
@@ -283,6 +310,9 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 anchor=anchor,
                 kill_pre=kill_pre,
                 kill_post=kill_post,
+                music_mode=music_mode,
+                music_path=music_path,
+                music_name=music_path.name if music_path else "",
                 submission_key=key,
                 total_bytes=total_bytes,
             )
@@ -290,7 +320,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
                 request_id=request_id,
                 user_id=user.id,
                 job_id=job.id,
-                files=len(video_paths) + 1,
+                files=len(video_paths) + 1 + (1 if music_path else 0),
                 bytes_received=total_bytes,
                 elapsed=time.time() - started,
                 status=202,

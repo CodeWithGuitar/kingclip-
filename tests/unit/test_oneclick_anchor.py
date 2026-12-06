@@ -182,3 +182,68 @@ def test_one_click_passes_anchor_through(plain_video, tmp_path, monkeypatch):
         one_click_refine([plain_video], reference, tmp_path / "out", anchor="kills")
 
     assert calls == ["scan_kill_counter"], f"实际调用：{calls}"
+
+
+def test_kills_slices_preserve_exact_event_windows():
+    """击杀锚点不能再被参考视频镜头长度切碎或重新排序。"""
+    from pathlib import Path
+
+    from kingclip.oneclick import _slices_for_anchor
+    from kingclip.restyle import SourceSpan
+
+    spans = [
+        SourceSpan(Path("a.mp4"), 17.0, 23.0),
+        SourceSpan(Path("a.mp4"), 20.0, 26.0),
+        SourceSpan(Path("b.mp4"), 5.0, 11.0),
+    ]
+    slices = _slices_for_anchor(spans, "kills", [1.0, 2.0, 3.0])
+
+    assert [(item.video.name, item.start, item.end) for item in slices] == [
+        ("a.mp4", 17.0, 23.0),
+        ("a.mp4", 20.0, 26.0),
+        ("b.mp4", 5.0, 11.0),
+    ]
+
+
+def test_broadcast_slices_can_still_follow_reference_durations():
+    from pathlib import Path
+
+    from kingclip.oneclick import _slices_for_anchor
+    from kingclip.restyle import SourceSpan
+
+    spans = [SourceSpan(Path("a.mp4"), 0.0, 12.0)]
+    slices = _slices_for_anchor(spans, "broadcast", [2.0, 3.0])
+
+    assert [item.duration for item in slices] == [2.0, 3.0]
+
+
+def test_mix_background_audio_loops_music_to_full_video_duration(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from kingclip import oneclick
+
+    video = tmp_path / "video.mp4"
+    music = tmp_path / "music.mp3"
+    output = tmp_path / "mixed.mp4"
+    video.write_bytes(b"video")
+    music.write_bytes(b"audio")
+    monkeypatch.setattr(
+        oneclick, "_has_audio_stream", lambda path: Path(path) in (video, music)
+    )
+
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        Path(command[-1]).write_bytes(b"mixed")
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(oneclick.subprocess, "run", fake_run)
+    assert oneclick.mix_background_audio(video, music, output, 12.5) is True
+    command = captured["command"]
+    assert command[command.index("-stream_loop") + 1] == "-1"
+    assert command[command.index("-t") + 1] == "12.500"
+    graph = command[command.index("-filter_complex") + 1]
+    assert "[0:a:0]" in graph and "[1:a:0]" in graph
+    assert "amix=" in graph

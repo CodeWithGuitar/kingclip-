@@ -571,6 +571,9 @@ class JobManager:
                     "per_event_pre": {},
                     "per_event_post": {},
                     "broadcast_lag_sec": 0.0,
+                    # 每次个人击杀数增长都是独立锚点，重叠窗口也分别保留。
+                    "merge_overlap": False,
+                    "merge_gap_sec": 0.0,
                 }
             )
             plans = plan_clips(
