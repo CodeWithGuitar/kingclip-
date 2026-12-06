@@ -110,35 +110,28 @@
     <ul class="filelist" id="video-list"></ul>
   </section>
 
-  <!-- 第二步：识别方式 -->
+  <!-- 第二步：识别锚点 -->
   <section class="card" id="step-anchor">
     <div class="card-head">
-      <h2><span class="num">2</span> 怎么找击杀</h2>
-      <span class="hint">两种方式都适用于个人横屏录屏，请按画面中清晰可读的信息选择</span>
+      <h2><span class="num">2</span> 剪辑规则</h2>
+      <span class="hint">固定使用右上角小剑旁的个人击杀数，不再切换其他识别路线</span>
     </div>
 
     <div class="options">
-      <label class="option">
+      <label class="option checked">
         <input type="radio" name="anchor-mode" value="kills" checked />
         <div>
           <strong>个人击杀计数</strong>
-          <span>读取右上角小剑旁的个人击杀数，每次增长都会记录一个候选时刻</span>
-        </div>
-      </label>
-      <label class="option">
-        <input type="radio" name="anchor-mode" value="broadcast" />
-        <div>
-          <strong>击杀播报文字</strong>
-          <span>读取画面中可见的「二连击破」「团灭」等击杀播报</span>
+          <span>每当个人击杀数增长一次，就以该时刻为中心，截取前后指定时长</span>
         </div>
       </label>
     </div>
 
     <div class="span-row" id="span-row">
-      <span class="span-label">每个击杀截取</span>
+      <span class="span-label">每次击杀截取</span>
       <label>前 <input type="number" id="kill-pre" value="3" min="0" max="15" step="0.5" /> 秒</label>
       <label>后 <input type="number" id="kill-post" value="3" min="0" max="15" step="0.5" /> 秒</label>
-      <span class="muted small">击杀计数模式按锚点前后截取；播报模式使用事件窗口</span>
+      <span class="muted small">粗剪和一键精剪统一使用这组时间</span>
     </div>
   </section>
 
@@ -512,6 +505,6 @@
   </form>
 </dialog>
 <div class="toast hidden" id="demo-toast" role="status" aria-live="polite"></div>
-<script src="/app.js?v=oneclick-accuracy-music-v1"></script>
+<script src="/app.js?v=oneclick-accuracy-music-v2"></script>
 </body>
 </html>
