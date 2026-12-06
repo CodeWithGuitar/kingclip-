@@ -2032,7 +2032,7 @@ oneClickRun.addEventListener("click", async () => {
     reference: [reference.name, reference.size, reference.lastModified],
     musicMode: state.oneClickMusicMode,
     music: musicFile ? [musicFile.name, musicFile.size, musicFile.lastModified] : [],
-    anchor: state.anchor,
+    anchor: "kills",
     pre: $("kill-pre").value,
     post: $("kill-post").value,
   });
@@ -2075,7 +2075,7 @@ oneClickRun.addEventListener("click", async () => {
     requestBody.append("reference_session", sessions[videoCount]);
     requestBody.append("music_mode", state.oneClickMusicMode);
     if (musicFile) requestBody.append("music_session", sessions[videoCount + 1]);
-    requestBody.append("anchor", state.anchor);
+    requestBody.append("anchor", "kills");
     requestBody.append("kill_pre", $("kill-pre").value || "3");
     requestBody.append("kill_post", $("kill-post").value || "3");
     uploadPhase = false;
