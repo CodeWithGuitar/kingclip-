@@ -1043,8 +1043,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fps", type=float, default=2.0, help="扫描帧率（默认 2.0）")
     p.add_argument("--max-frames", type=int, default=0, help="最多扫几帧，0=全片")
     p.add_argument("--rect", help="手动指定计数区域 x,y,w,h（归一化，逗号分隔）")
-    p.add_argument("--min-read-ratio", type=float, default=0.5,
-                   help="读取率低于此值判定失败（默认 0.5）")
+    p.add_argument("--min-read-ratio", type=float, default=0.3,
+                   help="读取率低于此值判定失败（默认 0.3）")
     p.add_argument("--save", help="把结果存成 JSON，供 restyle --kills-file 复用")
     p.add_argument("--json", action="store_true", help="只输出 JSON")
     p.set_defaults(func=cmd_kills)

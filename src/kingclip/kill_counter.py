@@ -53,10 +53,11 @@ from kingclip.ocr.engine import RapidOcrEngine
 from kingclip.video.probe import VideoMeta
 from kingclip.video.sampler import iter_frames
 
-# 基准框来自 1920x1080 横屏录屏；默认框按画面高度缩放，并固定距右边缘的距离。
-# 不能按整张画面的宽度同比例缩放：手机 20:9/21:9 录屏会把 HUD 框横向移偏。
+# 1920x1080 基准 ROI：x=1448..1486、y=128..170。
+# 超宽录屏按居中的 16:9 游戏 HUD 安全区定位；16:9 及更窄横屏沿用整幅画面。
 DEFAULT_KILL_RECT = (1448 / 1920, 128 / 1080, 38 / 1920, 42 / 1080)
-DEFAULT_KILL_RECT_RIGHT_MARGIN = (1920 - 1486) / 1080
+HUD_REFERENCE_WIDTH = 1920
+HUD_REFERENCE_HEIGHT = 1080
 UPSCALE = 10
 MAX_JUMP = 5  # 允许一次采样间隔内最多 +5；多连杀仍标记为不确定区间，避免直接漏掉
 
@@ -66,23 +67,30 @@ class KillCounterError(RuntimeError):
 
 
 def default_kill_rect(width: int, height: int) -> KillRect:
-    """按横屏画面高度缩放，并保持 HUD 框距右边缘的距离。
+    """按游戏 HUD 的 16:9 安全区定位个人击杀数字，适配不同手机画幅。
 
     1920x1080 基准 ROI 为 x=1448..1486、y=128..170。
-    竖屏素材不猜测 HUD 位置，直接报错，避免 OCR 在错误区域读出假数字。
+    当录屏宽于 16:9 时，假定游戏 HUD 安全区在画面中央，先算出该区域，
+    再把数字框定位到安全区右边缘内侧 472 个基准像素处。
+    16:9 和窄于 16:9 的横屏不增加偏移，保持原有位置比例。
+    竖屏素材不猜测 HUD 位置，避免把其他区域的数字误当成击杀数。
     """
     if width <= height:
         raise KillCounterError(
             f"检测到竖屏素材（{width}×{height}）。个人击杀数自动识别目前需要横屏游戏画面；"
             "请上传横屏原始录屏，避免把其他区域的数字误当成击杀数。"
         )
-    scale = height / 1080.0
-    x_px = int(round(width - 472 * scale))
+
+    scale = height / HUD_REFERENCE_HEIGHT
+    reference_content_width = round(HUD_REFERENCE_WIDTH * scale)
+    content_width = min(width, reference_content_width)
+    content_left = (width - content_width) / 2.0
+
+    x_px = int(round(content_left + content_width - 472 * scale))
     y_px = int(round(128 * scale))
     w_px = max(1, int(round(38 * scale)))
     h_px = max(1, int(round(42 * scale)))
     return KillRect(x_px / width, y_px / height, w_px / width, h_px / height)
-
 
 @dataclass(frozen=True)
 class KillRect:
@@ -93,10 +101,10 @@ class KillRect:
 
     def pixel_bounds(self, width: int, height: int) -> tuple[int, int, int, int]:
         """把归一化 ROI 转成 FFmpeg/OpenCV 共用的像素边界。"""
-        x1 = max(0, int(width * self.x))
-        y1 = max(0, int(height * self.y))
-        x2 = min(width, int(width * (self.x + self.w)))
-        y2 = min(height, int(height * (self.y + self.h)))
+        x1 = max(0, int(round(width * self.x)))
+        y1 = max(0, int(round(height * self.y)))
+        x2 = min(width, int(round(width * (self.x + self.w))))
+        y2 = min(height, int(round(height * (self.y + self.h))))
         if x2 <= x1 or y2 <= y1:
             raise ValueError("击杀计数 ROI 超出视频画面范围")
         return x1, y1, x2 - x1, y2 - y1
@@ -300,16 +308,18 @@ def diff_counts(
 def scan_kill_counter(
     meta: VideoMeta,
     *,
-    fps: float = 4.0,
+    fps: float = 2.0,
     rect: KillRect | None = None,
     engine: RapidOcrEngine | None = None,
     max_frames: int = 0,
-    min_read_ratio: float = 0.5,
+    min_read_ratio: float = 0.3,
 ) -> KillCounterScan:
     """每个采样点都 OCR 右上角个人击杀数，但只把小 ROI 传给 Python。
 
-    不用画面变化门控，不复用上一帧的数字；FFmpeg 先裁出数字区域，
-    每个采样帧再独立执行 OCR，兼顾准确性和数据传输效率。
+    默认 2 FPS：击杀计数会持续保留，不需要按短暂播报的频率扫描。
+    读取率是成功解析出数字的采样比例，不代表识别准确率；允许加载、
+    死亡和结算等 HUD 不可见区间存在，因此默认最低门槛为 30%。
+    不用画面变化门控，不复用上一帧的数字；FFmpeg 先裁出数字区域。
     """
     ocr = engine or RapidOcrEngine(OcrConfig(limit_side_len=320, use_det=False))
     ocr.warmup()

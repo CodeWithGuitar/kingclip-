@@ -43,9 +43,21 @@ def test_default_kill_rect_targets_the_personal_counter_digit():
     ) == (1448, 128, 1486, 170)
 
 
-def test_default_kill_rect_anchors_to_right_edge_on_wide_mobile_capture():
-    rect = default_kill_rect(2400, 1080)
-    assert rect.pixel_bounds(2400, 1080) == (1928, 128, 38, 42)
+def test_default_kill_rect_preserves_16x9_720p_coordinates():
+    rect = default_kill_rect(1280, 720)
+    assert rect.pixel_bounds(1280, 720) == (965, 85, 25, 28)
+
+
+def test_default_kill_rect_uses_centered_16x9_safe_area_on_2436x1080():
+    rect = default_kill_rect(2436, 1080)
+    assert rect.pixel_bounds(2436, 1080) == (1706, 128, 38, 42)
+
+
+def test_default_kill_rect_adapts_to_common_20x9_and_21x9_captures():
+    rect_20x9 = default_kill_rect(2400, 1080)
+    rect_21x9 = default_kill_rect(2520, 1080)
+    assert rect_20x9.pixel_bounds(2400, 1080) == (1688, 128, 38, 42)
+    assert rect_21x9.pixel_bounds(2520, 1080) == (1748, 128, 38, 42)
 
 
 def test_default_kill_rect_scales_with_height_on_1440p_capture():
@@ -189,6 +201,33 @@ def test_load_moments_roundtrip(tmp_path):
     assert loaded[1].needs_review is True
 
 
+def test_scan_accepts_30_percent_read_ratio_when_kill_change_is_found(monkeypatch):
+    from kingclip import kill_counter as kc
+
+    class _F:
+        def __init__(self, index):
+            self.timestamp = index / 2
+            self.image = __import__("numpy").zeros((42, 38, 3), dtype="uint8")
+
+    class _E:
+        def warmup(self):
+            pass
+
+    values = iter([3, 3, None, 4, None, None, None, None, None, None])
+    monkeypatch.setattr(kc, "RapidOcrEngine", lambda config=None: _E())
+    monkeypatch.setattr(kc, "iter_frames", lambda meta, **kw: iter([_F(i) for i in range(10)]))
+    monkeypatch.setattr(kc, "read_kill_count_crop", lambda ocr, crop: next(values))
+    meta = __import__("kingclip.video.probe", fromlist=["VideoMeta"]).VideoMeta(
+        path="x.mp4", width=1920, height=1080, duration_sec=5.0, fps=30.0,
+        codec="h264", pix_fmt="yuv420p",
+    )
+
+    scan = scan_kill_counter(meta)
+
+    assert scan.read_ratio == 0.3
+    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(1.5, 4)]
+
+
 def test_scan_low_read_ratio_raises(monkeypatch):
     from kingclip import kill_counter as kc
 
@@ -246,7 +285,7 @@ def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
 
     class _F:
         def __init__(self, index):
-            self.timestamp = index / 4
+            self.timestamp = index / 2
             self.image = np.full((42, 38, 3), index, dtype=np.uint8)
 
     class _E:
@@ -275,7 +314,7 @@ def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
 
     scan = scan_kill_counter(meta)
 
-    assert iter_args["fps"] == 4.0
+    assert iter_args["fps"] == 2.0
     assert iter_args["crop_rect"] == (1448, 128, 38, 42)
     assert scan.frames == 20
     assert scan.ocr_calls == 20
@@ -283,7 +322,7 @@ def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
     assert all(shape == (42, 38, 3) for shape in calls)
     assert scan.skipped_frames == 0
     assert scan.read_ratio == 1.0
-    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(2.5, 1)]
+    assert [(moment.timestamp, moment.count) for moment in scan.moments] == [(5.0, 1)]
 
 
 def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
