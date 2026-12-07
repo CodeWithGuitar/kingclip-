@@ -312,7 +312,18 @@ def test_scan_readable_zero_without_increment_reports_no_kill(monkeypatch):
 
 def test_diff_counts_ignores_one_frame_ocr_spike():
     readings = [(0.0, 3), (0.25, 4), (0.5, 3), (0.75, 3), (1.0, 4), (1.25, 4)]
-    assert [(m.timestamp, m.count) for m in diff_counts(readings)] == [(1.0, 4)]
+    got = [(m.timestamp, m.count) for m in diff_counts(readings, confirm_samples=2)]
+    assert got == [(1.0, 4)]
+
+
+def test_diff_counts_default_keeps_lone_growth():
+    """真实录屏里一次增长常只被读到一次，默认行为必须保留它。
+
+    紧邻帧读成旧值属于 HUD 闪烁，不能因此丢掉唯一的击杀时刻。
+    """
+    readings = [(0.0, 0), (0.25, 1), (0.5, None), (0.75, 0), (1.0, 0)]
+    got = [(m.timestamp, m.count) for m in diff_counts(readings)]
+    assert got == [(0.25, 1)]
 
 
 def test_read_kill_count_crop_ignores_low_confidence_and_non_digit_text():

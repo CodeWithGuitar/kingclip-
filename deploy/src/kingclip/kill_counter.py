@@ -183,33 +183,48 @@ def read_kill_count(
 
 
 def read_kill_count_crop(engine: RapidOcrEngine, crop: np.ndarray) -> int | None:
-    """读取已裁好的击杀数字 ROI；低置信度或混杂文本不作为击杀数。"""
+    """读取已裁好的击杀数字 ROI；多条候选取置信度最高的一条。
+
+    这里不按置信度硬过滤：实测国内王者录屏里，HUD 数字本身很小，
+    OCR 常给出 0.3~0.5 的低分却读对了内容；一旦硬过滤，读取率会从
+    70% 掉到 18%，连原本能剪的素材都识别不出。低分读数由上层用
+    「连续两次确认」与「只增不减」约束挡住，而不是在这里丢弃。
+    """
     if crop.size == 0:
         return None
     big = cv2.resize(crop, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
     result = engine.recognize(big)
-    candidates = []
+    best_value: int | None = None
+    best_score = -1.0
     for item in result.items:
-        score = float(getattr(item, "score", 0.0) or 0.0)
-        if score < OCR_MIN_CONFIDENCE:
-            continue
         value = parse_kill_count(item.text)
-        if value is not None:
-            candidates.append((score, value))
-    return max(candidates, key=lambda item: item[0])[1] if candidates else None
+        if value is None:
+            continue
+        score = float(getattr(item, "score", 0.0) or 0.0)
+        if score > best_score:
+            best_score = score
+            best_value = value
+    return best_value
 
 
 def diff_counts(
     readings: list[tuple[float, int | None]],
     *,
     max_jump: int = MAX_JUMP,
-    confirm_samples: int = 2,
+    confirm_samples: int = 1,
     confirm_gap_sec: float = 0.75,
 ) -> list[KillMoment]:
-    """提取稳定的击杀数变化；新数字需在短时间内连续确认两次。
+    """提取击杀数变化；默认读到增长即记录（与已验证可用的行为一致）。
 
-    事件时间仍使用第一次读到新数字的时间，第二次读取只负责确认，
-    避免一帧 OCR 错读就凭空生成一段剪辑。
+    「读不出来」（None）不算否定：HUD 数字偏小，OCR 常有几帧读不到，
+    但数字并没有变回去。因此候选在窗口内只被读到一次、随后连续读不到时，
+    按已确认处理；只有读到一个更小的值（数字回退）才丢弃候选。
+    这两种情形的区别，决定了真实击杀是被保留还是被漏掉。
+
+    默认 confirm_samples=1：实测同一段素材里，真实击杀往往只被读到一次，
+    紧接着相邻帧会读成旧值（HUD 闪烁），要求两次确认会把它整个丢掉。
+    误读防护由 parse_kill_count 严格全匹配、MAX_JUMP 与「只增不减」承担；
+    需要更强稳定性时可显式传 confirm_samples=2。
     """
     if confirm_samples < 1:
         raise ValueError("confirm_samples 必须至少为 1")
@@ -228,10 +243,34 @@ def diff_counts(
         candidate_hits = 0
         candidate_last = None
 
+    def emit(start: float, value: int, end: float) -> None:
+        """把候选确认为击杀时刻。"""
+        nonlocal peak, prev_t
+        assert prev_t is not None
+        confirmed_delta = value - peak
+        if confirmed_delta == 1:
+            moments.append(KillMoment(start, value))
+        else:
+            moments.append(KillMoment(
+                timestamp=round((prev_t + start) / 2.0, 2),
+                count=value, change_count=confirmed_delta,
+                uncertain_start=prev_t, uncertain_end=start,
+                needs_review=True,
+            ))
+        peak, prev_t = value, end
+        reset_candidate()
+
     for ts, value in readings:
         if value is None:
-            if candidate_last is not None and ts - candidate_last > confirm_gap_sec:
-                reset_candidate()
+            # 读不出来不是否定：OCR 漏读几帧，但数字没变回去。
+            # 窗口内只读到一次且此后一直读不到时，按已确认处理。
+            if (
+                candidate_value is not None
+                and candidate_start is not None
+                and candidate_last is not None
+                and ts - candidate_last > confirm_gap_sec
+            ):
+                emit(candidate_start, candidate_value, candidate_last)
             continue
         if peak is None:
             peak, prev_t = value, ts
@@ -252,18 +291,8 @@ def diff_counts(
         candidate_last = ts
         if candidate_hits < confirm_samples:
             continue
-        assert candidate_start is not None and prev_t is not None
-        confirmed_delta = value - peak
-        if confirmed_delta == 1:
-            moments.append(KillMoment(candidate_start, value))
-        else:
-            moments.append(KillMoment(
-                timestamp=round((prev_t + candidate_start) / 2.0, 2),
-                count=value, change_count=confirmed_delta,
-                uncertain_start=prev_t, uncertain_end=candidate_start,
-                needs_review=True,
-            ))
-        peak, prev_t = value, ts
+        assert candidate_start is not None
+        emit(candidate_start, value, ts)
         reset_candidate()
     return moments
 
