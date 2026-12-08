@@ -30,10 +30,14 @@ from web.bgm import BgmError, extract_audio
 from web.chunk_upload import CHUNK_SIZE, SESSION_TTL_SEC, ChunkUploadError, ChunkUploadManager
 from web.db import Database
 from web.jobs import ANCHORS, MAX_VIDEOS, JobError, JobManager
-from web.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
+from web.middleware import (
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+    StaticCacheMiddleware,
+)
 from web.oneclick_jobs import OneClickManager
-from web.retention import RetentionService
 from web.responses import ranged_file_response
+from web.retention import RetentionService
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_WEB_ROOT = Path(os.environ.get("KINGCLIP_DATA_DIR", str(BASE_DIR.parent / "web_runs")))
@@ -170,6 +174,7 @@ def create_app(web_root: Path | None = None) -> FastAPI:
     # 中间件按添加顺序的逆序执行：先加的后执行。
     # 安全头要在最外层，所以最后添加。
     app.add_middleware(RateLimitMiddleware, enabled=rate_limit_on)
+    app.add_middleware(StaticCacheMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.state.manager = manager
     app.state.db = db

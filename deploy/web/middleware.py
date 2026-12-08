@@ -185,9 +185,61 @@ def safe_redirect_path(target: str, default: str = "/") -> str:
     return candidate
 
 
+class StaticCacheMiddleware:
+    """给静态资源加缓存控制，让浏览器第二次访问起直接读本地文件。
+
+    为什么需要：
+    静态资源只带 ETag/Last-Modified、没有 Cache-Control 时，浏览器不被允许
+    直接使用本地副本，每次打开页面都要回源做条件请求（304）。
+    线上实测这个 304 往返要 1.8~2.8 秒，一个页面要校验三个资源，
+    于是每次打开都要等 5~8 秒——而其中绝大多数时间是在等服务器确认
+    「文件没变」，一个字节都没传。
+
+    项目静态资源已用 ``?v=xxx`` 做版本号（改内容必换 URL），
+    因此 JS/CSS/图片可以长期强缓存；HTML 必须每次校验，
+    否则改了 index.html 用户拿不到新版。/api 一律不加，
+    避免把接口响应缓存住。
+
+    纯 ASGI，只改响应头，不碰请求体，不影响上传与出片。
+    """
+
+    _LONG_CACHE_SUFFIXES = (
+        ".js", ".css", ".png", ".jpg", ".jpeg", ".gif",
+        ".svg", ".ico", ".webp", ".woff", ".woff2", ".map",
+    )
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        if path.startswith("/api"):
+            await self.app(scope, receive, send)
+            return
+
+        value = (
+            "public, max-age=31536000, immutable"
+            if path.lower().endswith(self._LONG_CACHE_SUFFIXES)
+            else "no-cache"
+        )
+
+        async def send_with_cache(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = value
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache)
+
+
 __all__ = [
     "RATE_LIMITS",
     "RateLimitMiddleware",
     "SecurityHeadersMiddleware",
+    "StaticCacheMiddleware",
     "safe_redirect_path",
 ]
