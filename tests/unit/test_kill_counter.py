@@ -207,7 +207,9 @@ def test_scan_accepts_30_percent_read_ratio_when_kill_change_is_found(monkeypatc
     class _F:
         def __init__(self, index):
             self.timestamp = index / 2
-            self.image = __import__("numpy").zeros((42, 38, 3), dtype="uint8")
+            # 每帧灰度递增，确保画面变化门控判定为「变了」，
+            # 这样每次采样都会真正调用 OCR，断言的口径才稳定。
+            self.image = __import__("numpy").full((42, 38, 3), index * 20, dtype="uint8")
 
     class _E:
         def warmup(self):
@@ -286,7 +288,9 @@ def test_scan_ocr_checks_every_sample_on_ffmpeg_cropped_roi(monkeypatch):
     class _F:
         def __init__(self, index):
             self.timestamp = index / 2
-            self.image = np.full((42, 38, 3), index, dtype=np.uint8)
+            # 每帧明显变化，确保画面变化门控不会跳过任何采样点，
+            # 从而验证「变化时每个采样点都真的调用 OCR」。
+            self.image = np.full((42, 38, 3), (index * 20) % 256, dtype=np.uint8)
 
     class _E:
         def warmup(self):
