@@ -1,0 +1,10 @@
+# 换行符策略：Shell 脚本必须是 LF，否则 Linux 上报
+# "bad interpreter: /usr/bin/env bash^M"，且报错信息极具误导性。
+*.sh text eol=lf
+*.service.tpl text eol=lf
+*.env.example text eol=lf
+Caddyfile text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
