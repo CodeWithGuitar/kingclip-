@@ -1,0 +1,37 @@
+# KingClip 反向代理配置
+#
+# 使用前必须做两件事：
+#   1. 把 example.com 换成你备案通过的域名
+#   2. 域名的 A 记录指向本服务器公网 IP，安全组放行 80 / 443
+#
+# 安装：sudo cp deploy/server/Caddyfile /etc/caddy/Caddyfile
+#       sudo nano /etc/caddy/Caddyfile     # 改域名
+#       sudo systemctl reload caddy
+#
+# Caddy 会自动申请并续期 Let's Encrypt 证书，无需手动配置 HTTPS。
+
+example.com {
+	encode gzip
+
+	# 只反代到本机的应用端口，应用不直接暴露到公网
+	reverse_proxy 127.0.0.1:8000 {
+		# 上传大文件与剪辑任务可能持续数分钟，放宽读写超时
+		transport http {
+			read_timeout 900s
+			write_timeout 900s
+		}
+	}
+
+	# 静态资源已有 ?v= 版本号，可长期缓存；HTML 由应用自己声明 no-cache
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+	}
+
+	log {
+		output file /var/log/caddy/kingclip.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}
