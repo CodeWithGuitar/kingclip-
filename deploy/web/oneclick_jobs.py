@@ -60,7 +60,7 @@ STAGE_PROGRESS: dict[str, float] = {
     "failed": 0.0,
 }
 
-RETENTION_DAYS = 15
+RETENTION_DAYS = 7
 
 
 @dataclass

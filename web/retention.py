@@ -1,4 +1,4 @@
-"""媒体留存清理：成片保留 15 天。
+"""媒体留存清理：成片保留 7 天。
 
 这个模块是「真删除」，不是页面上写一句话。行为：
 
@@ -31,7 +31,7 @@ from pathlib import Path
 
 from web.db import Database
 
-RETENTION_DAYS = 15
+RETENTION_DAYS = 7
 logger = logging.getLogger(__name__)
 
 

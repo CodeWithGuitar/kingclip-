@@ -27,9 +27,9 @@ def _make_service(root, db, now):
 def test_expires_at_uses_retention_days(env):
     root, db = env
     service = _make_service(root, db, 1000.0)
-    # 成片保留期为 15 天
-    assert service.expires_at_for(0) == 15 * DAY
-    assert service.expires_at_for(1000.0) == 1000.0 + 15 * DAY
+    # 成片保留期为 7 天
+    assert service.expires_at_for(0) == 7 * DAY
+    assert service.expires_at_for(1000.0) == 1000.0 + 7 * DAY
 
 
 def test_sweep_deletes_expired_media_file(env):

@@ -33,8 +33,8 @@ from web.bgm import BgmError, mix_bgm
 if TYPE_CHECKING:
     from web.db import Database
 
-# 与 retention.RETENTION_DAYS 保持一致：成片保留 15 天。
-RETENTION_DAYS = 15
+# 与 retention.RETENTION_DAYS 保持一致：成片保留 7 天。
+RETENTION_DAYS = 7
 
 MAX_VIDEOS = 8
 MAX_TOTAL_DURATION = 30 * 60  # 30 分钟，防止一个任务把机器占死
@@ -306,23 +306,41 @@ class JobManager:
             logger.warning("无法写入任务索引 %s", job.id, exc_info=True)
 
     def list_jobs(self, user_id: str = "", limit: int = 50) -> list[Job]:
-        """按用户列出任务，最近的在前。
+        """按用户列出任务，最近的在前，自动排除已过保留期的记录。
 
-        优先查数据库索引（跨重启可靠）；数据库不可用时退回内存。
+        数据库是权威来源；内存里没有的对象会现场从状态文件恢复，
+        仍拿不到时用数据库快照兜底。任务不该因为「进程没把它读进内存」
+        就从列表里消失——那样用户会以为自己的历史被删了。
         """
         limit = max(1, min(int(limit), 200))
+        now = time.time()
         if self.db is not None:
             try:
                 rows = self.db.query(
-                    "SELECT id FROM jobs WHERE COALESCE(user_id, '')=? "
+                    "SELECT id, status, stage, progress, anchor, message, error, "
+                    "created_at, updated_at FROM jobs "
+                    "WHERE COALESCE(user_id, '')=? AND (expires_at=0 OR expires_at>?) "
                     "ORDER BY created_at DESC LIMIT ?",
-                    (user_id, limit),
+                    (user_id, now, limit),
                 )
                 result = []
                 for row in rows:
-                    job = self._jobs.get(row["id"])
-                    if job is not None:
-                        result.append(job)
+                    job = self._jobs.get(row["id"]) or self._load_job_from_state(row["id"])
+                    if job is None:
+                        job = Job(
+                            id=str(row["id"]),
+                            status=str(row["status"]),
+                            stage=str(row["stage"]),
+                            progress=float(row["progress"]),
+                            message=str(row["message"] or ""),
+                            error=str(row["error"] or ""),
+                            created_at=float(row["created_at"]),
+                            updated_at=float(row["updated_at"]),
+                            anchor=str(row["anchor"] or "kills"),
+                            work_dir=self.work_root / str(row["id"]),
+                            user_id=user_id,
+                        )
+                    result.append(job)
                 return result
             except Exception:  # noqa: BLE001
                 logger.warning("任务索引查询失败，退回内存列表", exc_info=True)
@@ -333,70 +351,84 @@ class JobManager:
 
     def _restore_jobs(self) -> None:
         for state_file in self._state_dir.glob("*.json"):
-            try:
-                data = json.loads(state_file.read_text(encoding="utf-8"))
-                job_id = str(data["id"])
-                if state_file.stem != job_id or len(job_id) != 12 or not job_id.isalnum():
-                    raise ValueError("invalid job id")
-                work_dir = self.work_root / job_id
-                output_path = Path(data["output_path"]) if data.get("output_path") else None
-                if output_path is not None:
-                    output_path.resolve().relative_to(work_dir.resolve())
-                source_root = self.work_root.parent / "uploads"
-                source_paths = []
-                for raw_path in data.get("source_paths", []):
-                    source_path = Path(raw_path).resolve()
-                    source_path.relative_to(source_root.resolve())
-                    source_paths.append(source_path)
-                job = Job(
-                    id=job_id,
-                    status=str(data["status"]),
-                    stage=str(data["stage"]),
-                    progress=float(data["progress"]),
-                    message=str(data.get("message", "")),
-                    error=str(data.get("error", "")),
-                    created_at=float(data.get("created_at", time.time())),
-                    updated_at=float(data.get("updated_at", time.time())),
-                    videos=list(data.get("videos", [])),
-                    source_paths=source_paths,
-                    sources=[
-                        JobSource(
-                            source_id=str(source["id"]),
-                            filename=str(source["filename"]),
-                            duration_sec=float(source.get("duration_sec", 0.0)),
-                        )
-                        for source in data.get("sources", [])
-                    ],
-                    clips=[JobClip(**clip) for clip in data.get("clips", [])],
-                    output_path=output_path,
-                    duration_sec=float(data.get("duration_sec", 0.0)),
-                    bgm_source=str(data.get("bgm_source", "")),
-                    work_dir=work_dir,
-                    anchor=str(data.get("anchor", "broadcast")),
-                    kill_pre=float(data.get("kill_pre", 3.0)),
-                    kill_post=float(data.get("kill_post", 3.0)),
-                    submission_key=str(data.get("submission_key", "")),
-                    user_id=str(data.get("user_id", "")),
-                )
-                if job.status not in ("done", "failed"):
-                    job.status = "failed"
-                    job.stage = "failed"
-                    job.message = "任务因服务重启而中断"
-                    job.error = "服务在任务完成前重启；请重新提交素材"
-                    job.updated_at = time.time()
-                elif job.status == "done" and (
-                    job.output_path is None or not job.output_path.is_file()
-                ):
-                    job.status = "failed"
-                    job.stage = "failed"
-                    job.message = "成片文件不可用"
-                    job.error = "任务记录已恢复，但成片文件不存在；请重新提交素材"
-                    job.updated_at = time.time()
-                with self._lock:
-                    self._jobs[job_id] = job
-                    self._persist_job(job)
-            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                logger.warning("无法恢复任务状态 %s: %s", state_file.name, exc)
+            self._load_job_from_state(state_file.stem)
+
+    def _load_job_from_state(self, job_id: str) -> Job | None:
+        """从状态文件恢复单个任务，失败返回 None 并记录原因。
+
+        列表接口也会调用它：数据库里有记录、但进程内存里没有的任务，
+        现场读一次状态文件就能补回来，不应该因为「没进内存」就从列表消失。
+        """
+        state_file = self._state_dir / f"{job_id}.json"
+        if not state_file.is_file():
+            return None
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            if state_file.stem != job_id or len(job_id) != 12 or not job_id.isalnum():
+                raise ValueError("invalid job id")
+            work_dir = self.work_root / job_id
+            output_path = Path(data["output_path"]) if data.get("output_path") else None
+            if output_path is not None:
+                output_path.resolve().relative_to(work_dir.resolve())
+            # 源文件可能已被保留期清理，不影响「任务仍可展示」；
+            # 只有越界路径才是真的异常（防止读到数据目录之外）。
+            source_root = self.work_root.parent / "uploads"
+            source_paths = []
+            for raw_path in data.get("source_paths", []):
+                source_path = Path(raw_path).resolve()
+                source_path.relative_to(source_root.resolve())
+                source_paths.append(source_path)
+            job = Job(
+                id=job_id,
+                status=str(data["status"]),
+                stage=str(data["stage"]),
+                progress=float(data["progress"]),
+                message=str(data.get("message", "")),
+                error=str(data.get("error", "")),
+                created_at=float(data.get("created_at", time.time())),
+                updated_at=float(data.get("updated_at", time.time())),
+                videos=list(data.get("videos", [])),
+                source_paths=source_paths,
+                sources=[
+                    JobSource(
+                        source_id=str(source["id"]),
+                        filename=str(source["filename"]),
+                        duration_sec=float(source.get("duration_sec", 0.0)),
+                    )
+                    for source in data.get("sources", [])
+                ],
+                clips=[JobClip(**clip) for clip in data.get("clips", [])],
+                output_path=output_path,
+                duration_sec=float(data.get("duration_sec", 0.0)),
+                bgm_source=str(data.get("bgm_source", "")),
+                work_dir=work_dir,
+                anchor=str(data.get("anchor", "broadcast")),
+                kill_pre=float(data.get("kill_pre", 3.0)),
+                kill_post=float(data.get("kill_post", 3.0)),
+                submission_key=str(data.get("submission_key", "")),
+                user_id=str(data.get("user_id", "")),
+            )
+            if job.status not in ("done", "failed"):
+                job.status = "failed"
+                job.stage = "failed"
+                job.message = "任务因服务重启而中断"
+                job.error = "服务在任务完成前重启；请重新提交素材"
+                job.updated_at = time.time()
+            elif job.status == "done" and (
+                job.output_path is None or not job.output_path.is_file()
+            ):
+                job.status = "failed"
+                job.stage = "failed"
+                job.message = "成片文件不可用"
+                job.error = "任务记录已恢复，但成片文件不存在；请重新提交素材"
+                job.updated_at = time.time()
+            with self._lock:
+                self._jobs[job_id] = job
+                self._persist_job(job)
+            return job
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("无法恢复任务状态 %s: %s", state_file.name, exc)
+            return None
 
     def _run(self, job: Job, video_paths: list[Path], bgm_path: Path | None) -> None:
         try:
